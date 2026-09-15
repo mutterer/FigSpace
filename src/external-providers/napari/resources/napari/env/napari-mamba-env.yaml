@@ -1,0 +1,12 @@
+name: fig-space-napari
+channels:
+  - conda-forge
+dependencies:
+  - python=3.12
+  - napari=0.9.0
+  - napari-bioformats
+  - pyqt6
+  - pillow
+  - pip
+  - pip:
+    - appose
