@@ -88,6 +88,19 @@ public final class FigScriptEditor extends JFrame {
         setLocationRelativeTo(owner);
     }
 
+    static void clearFigureTabs() {
+        if (sharedInstance == null) return;
+        sharedInstance.suppressTabSelectionCallback = true;
+        try {
+            sharedInstance.tabbedPane.removeAll();
+            sharedInstance.tabsByKey.clear();
+            sharedInstance.callbacks = null;
+            sharedInstance.dispose();
+        } finally {
+            sharedInstance = null;
+        }
+    }
+
     public static void openOrFocusTab(Window owner,
             int panelItemId,
             String panelType,

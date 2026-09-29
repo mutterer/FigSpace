@@ -71,6 +71,7 @@ import javax.swing.JFrame;
 import javax.swing.JLayeredPane;
 import javax.swing.JLabel;
 import javax.swing.JMenuItem;
+import javax.swing.JMenu;
 import javax.swing.JOptionPane;
 import javax.swing.JPanel;
 import javax.swing.JPopupMenu;
@@ -78,6 +79,7 @@ import javax.swing.JScrollPane;
 import javax.swing.JSlider;
 import javax.swing.JTextArea;
 import javax.swing.JTextField;
+import javax.swing.JToolBar;
 import javax.swing.JViewport;
 import javax.swing.KeyStroke;
 import javax.swing.SwingUtilities;
@@ -105,7 +107,7 @@ import org.w3c.dom.NodeList;
 
 public class Fig_Space_ implements PlugIn {
 
-    public static final String VERSION = "0.2.0";
+    public static final String VERSION = "0.2.1";
     private static final int FRAME_WIDTH = 1300;
     private static final int FRAME_HEIGHT = 850;
     private static final String GUIDE_ITEM_TYPE = "guide";
@@ -117,6 +119,66 @@ public class Fig_Space_ implements PlugIn {
     private static final String SCALEBAR_OFFSET_X_PROPERTY_KEY = "_scalebar_offset_x_mm";
     private static final String SCALEBAR_OFFSET_Y_PROPERTY_KEY = "_scalebar_offset_y_mm";
     private static final String SCALEBAR_COLOR_PROPERTY_KEY = "_scalebar_color_hex";
+    private static final String REGION_POINTS = "_sourceRegionPoints";
+    private static final String REGION_COLOR = "_sourceRegionColor";
+    private static final String REGION_WIDTH = "_sourceRegionWidthMm";
+
+    private static final String REGION_LIST = "_sourceRegions";
+
+    private static ArrayList<Map<String, String>> readSourceRegions(Map<String, String> properties) {
+        ArrayList<Map<String, String>> regions = new ArrayList<>();
+        String encoded = properties.get(REGION_LIST);
+        if (encoded == null) {
+            if (sourceRegionPoints(properties) != null) {
+                Map<String, String> region = new LinkedHashMap<>();
+                region.put(REGION_POINTS, properties.get(REGION_POINTS));
+                region.put(REGION_COLOR, properties.get(REGION_COLOR));
+                region.put(REGION_WIDTH, properties.get(REGION_WIDTH));
+                regions.add(region);
+            }
+            return regions;
+        }
+        for (String entry : encoded.split("\\|")) {
+            String[] fields = entry.split("~");
+            if (fields.length != 3) continue;
+            Map<String, String> region = new LinkedHashMap<>();
+            region.put(REGION_POINTS, fields[0]);
+            region.put(REGION_COLOR, fields[1]);
+            region.put(REGION_WIDTH, fields[2]);
+            try {
+                double width = Double.parseDouble(fields[2]);
+                Color.decode(fields[1]);
+                if (sourceRegionPoints(region) != null && Double.isFinite(width) && width > 0)
+                    regions.add(region);
+            } catch (IllegalArgumentException ignored) {
+                // Ignore malformed saved overlays.
+            }
+        }
+        return regions;
+    }
+
+    // Coordinates are fractions of the panel size, independent of canvas position/zoom.
+    private static double[][] sourceRegionPoints(Map<String, String> properties) {
+        String raw = properties.get(REGION_POINTS);
+        if (raw == null) return null;
+        String[] points = raw.split(";");
+        if (points.length != 4) return null;
+        double[][] result = new double[2][4];
+        try {
+            for (int i = 0; i < 4; i++) {
+                String[] xy = points[i].split(",");
+                if (xy.length != 2) return null;
+                for (int j = 0; j < 2; j++) {
+                    result[j][i] = Double.parseDouble(xy[j]);
+                    if (!Double.isFinite(result[j][i])) return null;
+                }
+            }
+        } catch (NumberFormatException ex) {
+            return null;
+        }
+        return result;
+    }
+
     private static volatile FigSpaceFrame activeFrame;
 
     public static String createPanel(String x, String y, String w, String h) {
@@ -470,11 +532,14 @@ public class Fig_Space_ implements PlugIn {
             JLayeredPane canvasLayer = new JLayeredPane();
             canvasLayer.add(this.scrollPane, JLayeredPane.DEFAULT_LAYER);
             canvasLayer.add(helpButton, JLayeredPane.PALETTE_LAYER);
+            canvasLayer.add(canvas.renderWaitOverlay, JLayeredPane.MODAL_LAYER);
             Runnable layoutCanvasLayer = () -> {
                 Dimension size = canvasLayer.getSize();
                 scrollPane.setBounds(0, 0, size.width, size.height);
                 Dimension pref = helpButton.getPreferredSize();
                 Rectangle viewportBounds = scrollPane.getViewport().getBounds();
+                canvas.renderWaitOverlay.setBounds(SwingUtilities.convertRectangle(
+                        scrollPane, viewportBounds, canvasLayer));
                 int x = viewportBounds.x + 8;
                 int y = viewportBounds.y + 8;
                 helpButton.setBounds(x, y, pref.width, pref.height);
@@ -520,17 +585,26 @@ public class Fig_Space_ implements PlugIn {
             figurePanel.add(this.figurePreviewCheckBox);
             figurePanel.add(Box.createVerticalStrut(8));
 
+            JButton newButton = new JButton("New");
+            newButton.addActionListener(e -> newFigure());
             JButton openButton = new JButton("Open");
             openButton.addActionListener(e -> openFromXml());
             JButton saveButton = new JButton("Save");
             saveButton.addActionListener(e -> saveToXml());
             JButton exportSvgButton = new JButton("Export SVG");
             exportSvgButton.addActionListener(e -> exportToSvg());
+            JToolBar fileToolBar = new JToolBar("Figure files");
+            fileToolBar.setFloatable(false);
+            fileToolBar.setBorder(BorderFactory.createEmptyBorder(2, 4, 2, 4));
+            for (JButton button : new JButton[] { newButton, openButton, saveButton, exportSvgButton }) {
+                button.setFocusable(false);
+                button.setMargin(new java.awt.Insets(2, 8, 2, 8));
+                fileToolBar.add(button);
+            }
+            add(fileToolBar, BorderLayout.NORTH);
             JButton resetViewButton = new JButton("Reset View");
             resetViewButton.addActionListener(e -> resetViewToOrigin());
 
-            figurePanel.add(createButtonRow(openButton, saveButton, exportSvgButton));
-            figurePanel.add(Box.createVerticalStrut(6));
             figurePanel.add(resetViewButton);
 
             JPanel nestedRectsPanel = new JPanel();
@@ -984,22 +1058,30 @@ public class Fig_Space_ implements PlugIn {
             JMenuItem aboutItem = new JMenuItem("about panel");
             aboutItem.addActionListener(e -> openAboutPanelTab(snapshot));
             menu.add(aboutItem);
-            JMenuItem getSourceRegionItem = new JMenuItem("Get Source region");
+            JMenu sourceRegionMenu = new JMenu("Source Region");
+            JMenuItem getSourceRegionItem = new JMenuItem("Get");
             getSourceRegionItem.setEnabled(canvas.getPanelSourceRegion(snapshot.selectedItemId) != null);
             getSourceRegionItem.addActionListener(e ->
                     copiedSourceRegion = canvas.getPanelSourceRegion(snapshot.selectedItemId));
-            menu.add(getSourceRegionItem);
-            JMenuItem highlightSourceRegionItem = new JMenuItem("Highlight Source Region");
+            sourceRegionMenu.add(getSourceRegionItem);
+            JMenuItem highlightSourceRegionItem = new JMenuItem("Highlight");
             highlightSourceRegionItem.setEnabled(copiedSourceRegion != null
                     && FIGUREJ_PANEL_TYPE.equals(snapshot.typeName)
                     && canvas.canUncropFigureJPanel(snapshot.selectedItemId));
             highlightSourceRegionItem.addActionListener(e -> {
                 if (canvas.selectFigurePanelByItemId(snapshot.selectedItemId)) {
-                    renderSelectedPanelContent(new FigureJContentPovider(
-                            copiedSourceRegion, Toolbar.getForegroundColor()), FIGUREJ_PANEL_TYPE, true);
+                    if (canvas.addSourceRegionOverlay(snapshot.selectedItemId, copiedSourceRegion)) {
+                        renderFigurePanelByItemId(snapshot.selectedItemId, true);
+                    }
                 }
             });
-            menu.add(highlightSourceRegionItem);
+            sourceRegionMenu.add(highlightSourceRegionItem);
+            JMenuItem clearSourceRegionItem = new JMenuItem("Clear");
+            clearSourceRegionItem.setEnabled(!readSourceRegions(snapshot.customProperties).isEmpty());
+            clearSourceRegionItem.addActionListener(e ->
+                    canvas.clearSourceRegionOverlay(snapshot.selectedItemId));
+            sourceRegionMenu.add(clearSourceRegionItem);
+            menu.add(sourceRegionMenu);
             menu.addSeparator();
             JMenuItem copyLabelStyleItem = new JMenuItem("copy label style");
             copyLabelStyleItem.setEnabled(canvas.canHavePanelLabel(snapshot.selectedItemId));
@@ -2038,6 +2120,50 @@ public class Fig_Space_ implements PlugIn {
             canvas.fitAllFigurePanelsInViewport(viewport);
         }
 
+        private void newFigure() {
+            Object[] options = { "New Figure", "Cancel" };
+            int choice = JOptionPane.showOptionDialog(this,
+                    "Start a new figure? All current panels, guides, and unsaved changes will be discarded.",
+                    "New Figure", JOptionPane.DEFAULT_OPTION, JOptionPane.WARNING_MESSAGE,
+                    null, options, options[1]);
+            if (choice != 0) return;
+
+            canvas.renderWaitOverlay.reset();
+            FigScriptEditor.clearFigureTabs();
+            copiedSourceRegion = null;
+            canvas.copiedFigurePanelState = null;
+            canvas.copiedPanelLabelStyle = null;
+            canvas.copiedDisplaySettings = null;
+            canvas.copiedLutSettings = null;
+            canvas.activeFigurePanel = null;
+            canvas.lastClickedPanel = null;
+            canvas.marqueeClickPanel = null;
+            canvas.marqueeStartPointPx = null;
+            canvas.marqueeCurrentPointPx = null;
+            canvas.nestedDragStartPointPx = null;
+            canvas.nestedDragCurrentPointPx = null;
+            canvas.nestedDragStarted = false;
+            canvas.drawStartPointPx = null;
+            canvas.activeSplitHandle = null;
+            canvas.draggedGuideOrientation = 0;
+            canvas.activeGuideOrientation = 0;
+            canvas.activeGuideIndex = -1;
+            canvas.panAnchorView = null;
+            canvas.panAnchorPointer = null;
+            figureDpiField.setText(formatCompact(DEFAULT_FIGURE_DPI));
+            figureNudgeField.setText(formatCompact(DEFAULT_NUDGE_MM));
+            canvas.setLabelCornerSnapThresholdMm(DEFAULT_NUDGE_MM);
+            nestedSplitCountField.setText("2");
+            figurePreviewCheckBox.setSelected(false);
+            canvas.setPreviewMode(false);
+            canvas.applyStateSnapshot(new InfiniteCanvas.CanvasStateSnapshot(1.0,
+                    Collections.emptyList(), Collections.emptyList(), Collections.emptyList()));
+            statusMouseXmm = 0.0;
+            statusMouseYmm = 0.0;
+            updateStatusLine(canvas.getSelectedFigurePanelSnapshot());
+            resetViewToOrigin();
+        }
+
         private void saveToXml() {
             JFileChooser chooser = new JFileChooser();
             chooser.setDialogTitle("Save Fig_Space XML");
@@ -2435,4564 +2561,4613 @@ public class Fig_Space_ implements PlugIn {
             }
             svg.append("  </g>\n");
 
-            svg.append("  <g inkscape:groupmode=\"layer\" inkscape:label=\"labels\">\n");
+            svg.append("  <g inkscape:groupmode=\"layer\" inkscape:label=\"source-regions\">\n");
             for (int i = 0; i < snapshot.figurePanels.size(); i++) {
                 InfiniteCanvas.FigurePanelState panel = snapshot.figurePanels.get(i);
-                if (panel == null || isPageState(panel) || panelsWithChildren[i]) {
-                    continue;
-                }
-                if (panel.labelText == null || panel.labelText.trim().isEmpty()) {
-                    continue;
-                }
-
-                double textXmm = panel.xMm + panel.labelOffsetXmm + translateXmm;
-                double textYmm = panel.yMm + panel.labelOffsetYmm + translateYmm;
-                String fillColor = (panel.labelColorHex == null || panel.labelColorHex.trim().isEmpty())
-                        ? "#000000"
-                        : panel.labelColorHex.trim();
-                int fontStyle = panel.labelFontStyle;
-                String fontWeight = (fontStyle & Font.BOLD) != 0 ? "bold" : "normal";
-                String fontStyleName = (fontStyle & Font.ITALIC) != 0 ? "italic" : "normal";
-                String fontName = (panel.labelFontName == null || panel.labelFontName.trim().isEmpty())
-                        ? "SansSerif"
-                        : panel.labelFontName.trim();
-                int fontSizePt = Math.max(6, panel.labelFontSize);
-                // Swing renders the stored font size as pixels at zoom 1. Match that
-                // canvas geometry instead of treating the value as physical points.
-                double fontSizeUserUnits = fontSizePt / InfiniteCanvas.BASE_PIXELS_PER_MM;
-                Font exportFont = new Font(fontName, fontStyle, fontSizePt);
-                FontMetrics exportMetrics = getFontMetrics(exportFont);
-                double textBaselineYmm = textYmm
-                        + exportMetrics.getAscent() / InfiniteCanvas.BASE_PIXELS_PER_MM;
-                String textStyle = "font-family:'" + escapeCssText(fontName) + "' !important;"
-                    + "font-size:" + formatCompact(fontSizeUserUnits) + "px !important;"
-                    + "font-style:" + fontStyleName + " !important;"
-                    + "font-weight:" + fontWeight + " !important;"
-                    + "fill:" + escapeCssText(fillColor) + " !important;";
-
-                svg.append("    <text x=\"").append(formatCompact(textXmm))
-                        .append("\" y=\"").append(formatCompact(textBaselineYmm))
-                    .append("\" style=\"").append(escapeXml(textStyle)).append("\"")
-                        .append(" dominant-baseline=\"alphabetic\">")
-                        .append(escapeXml(panel.labelText))
-                        .append("</text>\n");
-            }
-            svg.append("  </g>\n");
-
-            svg.append("</svg>\n");
-            java.nio.file.Files.write(file.toPath(), svg.toString().getBytes(StandardCharsets.UTF_8));
-        }
-
-        private boolean isPageState(InfiniteCanvas.FigurePanelState panel) {
-            return panel != null && PAGE_ITEM_TYPE.equals(panel.typeName);
-        }
-
-        private String positionSvgFragment(String fragment, int panelIndex, double xMm, double yMm, double wMm, double hMm) {
-            if (fragment == null) {
-                return null;
-            }
-
-            String svg = fragment.trim();
-            if (svg.isEmpty()) {
-                return null;
-            }
-
-            if (svg.startsWith("<?xml")) {
-                int end = svg.indexOf("?>");
-                if (end >= 0 && end + 2 < svg.length()) {
-                    svg = svg.substring(end + 2).trim();
-                }
-            }
-
-            int svgStart = svg.indexOf("<svg");
-            if (svgStart < 0) {
-                return null;
-            }
-            if (svgStart > 0) {
-                svg = svg.substring(svgStart);
-            }
-
-            int openEnd = svg.indexOf('>');
-            if (openEnd < 0) {
-                return null;
-            }
-
-            int closeStart = svg.lastIndexOf("</svg>");
-            if (closeStart < 0 || closeStart <= openEnd) {
-                return null;
-            }
-
-            String openTag = svg.substring(0, openEnd + 1);
-            String innerContent = svg.substring(openEnd + 1, closeStart);
-            if (innerContent.trim().isEmpty()) {
-                return null;
-            }
-
-            double[] viewBoxSize = extractSvgViewBoxSize(openTag);
-            if (viewBoxSize == null || viewBoxSize[0] <= 0.0 || viewBoxSize[1] <= 0.0) {
-                return null;
-            }
-
-            String idPrefix = "panel" + panelIndex + "_";
-            String rewrittenContent = prefixSvgIds(innerContent, idPrefix);
-
-            double sx = wMm / viewBoxSize[0];
-            double sy = hMm / viewBoxSize[1];
-            StringBuilder out = new StringBuilder();
-            out.append("    <g transform=\"translate(")
-                    .append(formatCompact(xMm)).append(' ').append(formatCompact(yMm))
-                    .append(") scale(")
-                    .append(formatCompact(sx)).append(' ').append(formatCompact(sy))
-                    .append(")\">\n")
-                    .append(rewrittenContent).append('\n')
-                    .append("    </g>");
-            return out.toString();
-        }
-
-        private double[] extractSvgViewBoxSize(String svgOpenTag) {
-            if (svgOpenTag == null) {
-                return null;
-            }
-            String viewBox = extractSvgAttribute(svgOpenTag, "viewBox");
-            if (viewBox == null || viewBox.trim().isEmpty()) {
-                return null;
-            }
-            String[] parts = viewBox.trim().split("[ ,]+");
-            if (parts.length != 4) {
-                return null;
-            }
-            try {
-                double width = Double.parseDouble(parts[2]);
-                double height = Double.parseDouble(parts[3]);
-                return new double[] { width, height };
-            } catch (NumberFormatException ex) {
-                return null;
-            }
-        }
-
-        private String extractSvgAttribute(String svgOpenTag, String attributeName) {
-            if (svgOpenTag == null || attributeName == null || attributeName.trim().isEmpty()) {
-                return null;
-            }
-            String patternDouble = attributeName + "=\"";
-            int idx = svgOpenTag.indexOf(patternDouble);
-            if (idx >= 0) {
-                int start = idx + patternDouble.length();
-                int end = svgOpenTag.indexOf('"', start);
-                if (end > start) {
-                    return svgOpenTag.substring(start, end);
-                }
-            }
-
-            String patternSingle = attributeName + "='";
-            idx = svgOpenTag.indexOf(patternSingle);
-            if (idx >= 0) {
-                int start = idx + patternSingle.length();
-                int end = svgOpenTag.indexOf('\'', start);
-                if (end > start) {
-                    return svgOpenTag.substring(start, end);
-                }
-            }
-            return null;
-        }
-
-        private String prefixSvgIds(String raw, String prefix) {
-            if (raw == null || raw.isEmpty() || prefix == null || prefix.isEmpty()) {
-                return raw;
-            }
-
-            java.util.regex.Pattern idPattern = java.util.regex.Pattern.compile("id\\s*=\\s*\"([^\"]+)\"");
-            java.util.regex.Matcher matcher = idPattern.matcher(raw);
-            java.util.LinkedHashSet<String> ids = new java.util.LinkedHashSet<>();
-            while (matcher.find()) {
-                String id = matcher.group(1);
-                if (id != null && !id.trim().isEmpty()) {
-                    ids.add(id);
-                }
-            }
-
-            String rewritten = raw;
-            for (String id : ids) {
-                String prefixed = prefix + id;
-                rewritten = rewritten.replace("id=\"" + id + "\"", "id=\"" + prefixed + "\"");
-                rewritten = rewritten.replace("id='" + id + "'", "id='" + prefixed + "'");
-                rewritten = rewritten.replace("url(#" + id + ")", "url(#" + prefixed + ")");
-                rewritten = rewritten.replace("\"#" + id + "\"", "\"#" + prefixed + "\"");
-                rewritten = rewritten.replace("'#" + id + "'", "'#" + prefixed + "'");
-            }
-
-            return rewritten;
-        }
-
-        private String escapeXml(String text) {
-            if (text == null) {
-                return "";
-            }
-            return text
-                    .replace("&", "&amp;")
-                    .replace("<", "&lt;")
-                    .replace(">", "&gt;")
-                    .replace("\"", "&quot;")
-                    .replace("'", "&apos;");
-        }
-
-        private String escapeCssText(String text) {
-            if (text == null) {
-                return "";
-            }
-            return text.replace("\\", "\\\\").replace("'", "\\'");
-        }
-
-        private String buildSvgScaleBarId(int panelId, double value, String unit) {
-            String valueText = formatCompact(value);
-            String safeValue = valueText.replace('.', '_').replace('-', '_');
-            String safeUnit = sanitizeSvgIdToken(unit);
-            return "scalebar_" + panelId + "_" + safeValue + "_" + safeUnit;
-        }
-
-        private String resolveSnapshotScaleBarColorHex(InfiniteCanvas.FigurePanelState panel) {
-            String fallback = toHexColor(Toolbar.getForegroundColor());
-            if (panel == null || panel.customProperties == null) {
-                return fallback;
-            }
-            String rawHex = panel.customProperties.get(SCALEBAR_COLOR_PROPERTY_KEY);
-            return normalizeHex(rawHex, fallback);
-        }
-
-        private String sanitizeSvgIdToken(String raw) {
-            if (raw == null || raw.trim().isEmpty()) {
-                return "unit";
-            }
-            String trimmed = raw.trim();
-            StringBuilder out = new StringBuilder(trimmed.length());
-            for (int i = 0; i < trimmed.length(); i++) {
-                char c = trimmed.charAt(i);
-                if ((c >= 'a' && c <= 'z')
-                        || (c >= 'A' && c <= 'Z')
-                        || (c >= '0' && c <= '9')
-                        || c == '_' || c == '-') {
-                    out.append(c);
-                } else {
-                    out.append('_');
-                }
-            }
-            return out.length() == 0 ? "unit" : out.toString();
-        }
-
-        private void openFromXml() {
-            JFileChooser chooser = new JFileChooser();
-            chooser.setDialogTitle("Open Fig_Space XML");
-            chooser.setFileFilter(new FileNameExtensionFilter("Fig_Space XML (*.xml)", "xml"));
-
-            if (chooser.showOpenDialog(this) != JFileChooser.APPROVE_OPTION) {
-                return;
-            }
-
-            File file = chooser.getSelectedFile();
-
-            try {
-                DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
-                DocumentBuilder builder = factory.newDocumentBuilder();
-                Document document = builder.parse(file);
-                document.getDocumentElement().normalize();
-
-                Element root = document.getDocumentElement();
-                if (root == null || !"fig_space".equals(root.getTagName())) {
-                    throw new IllegalArgumentException("Invalid root element.");
-                }
-
-                Element figureElement = firstChildElement(root, "figure");
-                if (figureElement != null) {
-                    this.figureDpiField.setText(formatCompact(parsePositiveOrDefault(
-                            figureElement.getAttribute("dpi"), DEFAULT_FIGURE_DPI)));
-                    this.figureNudgeField.setText(formatCompact(parsePositiveOrDefault(
-                            figureElement.getAttribute("nudgeMm"), DEFAULT_NUDGE_MM)));
-                }
-
-                List<Double> vertical = new ArrayList<>();
-                List<Double> horizontal = new ArrayList<>();
-                Element guidesElement = firstChildElement(root, "guides");
-                if (guidesElement != null) {
-                    NodeList guideNodes = guidesElement.getElementsByTagName("guide");
-                    for (int i = 0; i < guideNodes.getLength(); i++) {
-                        Node node = guideNodes.item(i);
-                        if (!(node instanceof Element)) {
-                            continue;
+                if (panel == null || isPageState(panel) || panelsWithChildren[i]) continue;
+                int regionIndex = 0;
+                for (Map<String, String> region : readSourceRegions(panel.customProperties)) {
+                    int currentRegionIndex = regionIndex++;
+                        double[][] points = sourceRegionPoints(region);
+                        if (points == null) continue;
+                        double x = panel.xMm + translateXmm;
+                        double y = panel.yMm + translateYmm;
+                        String clipId = "source-region-clip-" + i + "-" + currentRegionIndex;
+                        svg.append("    <defs><clipPath id=\"").append(clipId)
+                                .append("\"><rect x=\"").append(formatCompact(x))
+                                .append("\" y=\"").append(formatCompact(y))
+                                .append("\" width=\"").append(formatCompact(panel.widthMm))
+                                .append("\" height=\"").append(formatCompact(panel.heightMm))
+                                .append("\"/></clipPath></defs>\n");
+                        svg.append("    <polygon id=\"source-region-").append(panel.internalImageId).append("-").append(currentRegionIndex)
+                                .append("\" clip-path=\"url(#").append(clipId).append(")\" points=\"");
+                        for (int j = 0; j < 4; j++) {
+                            if (j > 0) svg.append(' ');
+                            svg.append(formatCompact(x + points[0][j] * panel.widthMm)).append(',')
+                                    .append(formatCompact(y + points[1][j] * panel.heightMm));
                         }
-                        Element guide = (Element) node;
-                        double valueMm = parsePositiveOrDefault(guide.getAttribute("valueMm"), 0.0);
-                        String orientation = guide.getAttribute("orientation");
-                        if ("vertical".equalsIgnoreCase(orientation)) {
-                            vertical.add(valueMm);
-                        } else if ("horizontal".equalsIgnoreCase(orientation)) {
-                            horizontal.add(valueMm);
-                        }
+                        svg.append("\" fill=\"none\" stroke=\"")
+                                .append(escapeXml(region.get(REGION_COLOR)))
+                                .append("\" stroke-width=\"")
+                                .append(escapeXml(region.get(REGION_WIDTH))).append("\"/>\n");
                     }
                 }
-
-                List<InfiniteCanvas.FigurePanelState> panels = new ArrayList<>();
-                Element panelsElement = firstChildElement(root, "figure_panels");
-                if (panelsElement != null) {
-                    NodeList panelNodes = panelsElement.getElementsByTagName("panel");
-                    for (int i = 0; i < panelNodes.getLength(); i++) {
-                        Node node = panelNodes.item(i);
-                        if (!(node instanceof Element)) {
-                            continue;
-                        }
-                        Element panel = (Element) node;
-                        double xMm = parseDouble(panel.getAttribute("xMm"), 0.0);
-                        double yMm = parseDouble(panel.getAttribute("yMm"), 0.0);
-                        double widthMm = parsePositiveOrDefault(panel.getAttribute("widthMm"), 1.0);
-                        double heightMm = parsePositiveOrDefault(panel.getAttribute("heightMm"), 1.0);
-                        int internalImageId = (int) Math.round(parseDouble(panel.getAttribute("imageId"), 0.0));
-                        int linkGroupId = Math.max(0,
-                                (int) Math.round(parseDouble(panel.getAttribute("linkGroup"), 0.0)));
-                        String typeName = panel.getAttribute("type");
-                        if (typeName != null && typeName.trim().isEmpty()) {
-                            typeName = null;
-                        }
-                        String dataSource = panel.getAttribute("dataSource");
-                        if (dataSource != null && dataSource.trim().isEmpty()) {
-                            dataSource = null;
-                        }
-                        String sourceRectCoords = panel.getAttribute("sourceRectCoords");
-                        if (sourceRectCoords != null && sourceRectCoords.trim().isEmpty()) {
-                            sourceRectCoords = null;
-                        }
-                        double sourceRectPanelWidthMm = parseDouble(panel.getAttribute("sourceRectPanelWidthMm"),
-                            Double.NaN);
-                        double sourceRectPanelHeightMm = parseDouble(panel.getAttribute("sourceRectPanelHeightMm"),
-                            Double.NaN);
-                        int parentPanelIndex = (int) Math.round(parseDouble(panel.getAttribute("parentIndex"), -1.0));
-                        SplitOrientation splitOrientation = null;
-                        String splitOrientationValue = panel.getAttribute("splitOrientation");
-                        if (splitOrientationValue != null && !splitOrientationValue.trim().isEmpty()) {
-                            try {
-                                splitOrientation = SplitOrientation.valueOf(splitOrientationValue.trim());
-                            } catch (IllegalArgumentException ignored) {
-                                splitOrientation = null;
-                            }
-                        }
-                        double splitGapMm = parsePositiveOrDefault(panel.getAttribute("splitGapMm"), 1.0);
-                        Map<String, String> customProperties = new LinkedHashMap<>();
-                        Element customPropertiesElement = firstChildElement(panel, "custom_properties");
-                        if (customPropertiesElement != null) {
-                            NodeList propertyNodes = customPropertiesElement.getElementsByTagName("property");
-                            for (int p = 0; p < propertyNodes.getLength(); p++) {
-                                Node propertyNode = propertyNodes.item(p);
-                                if (!(propertyNode instanceof Element)) {
-                                    continue;
-                                }
-                                Element propertyElement = (Element) propertyNode;
-                                String key = propertyElement.getAttribute("key");
-                                String value = propertyElement.getAttribute("value");
-                                if (key == null || key.trim().isEmpty()) {
-                                    continue;
-                                }
-                                customProperties.put(key, value == null ? "" : value);
-                            }
-                        }
-                        BufferedImage imageContent = decodeImageFromBase64(panel.getAttribute("imageBase64"));
-                        DataSource imageData = readDataSourceElement(panel);
-                        if (imageData == null) {
-                            imageData = new DataSource();
-                        }
-                        if (dataSource != null && !dataSource.trim().isEmpty()) {
-                            assignDataSourcePath(imageData, dataSource);
-                        }
-                        if (sourceRectCoords != null) {
-                            double[][] coords = parseSourceRectCoords(sourceRectCoords);
-                            if (coords != null) {
-                                imageData.setCoords(coords[0], coords[1]);
-                            }
-                        }
-                        String labelText = panel.getAttribute("labelText");
-                        if (labelText != null && labelText.trim().isEmpty()) {
-                            labelText = null;
-                        }
-                        double labelOffsetXmm = parseDouble(panel.getAttribute("labelOffsetXmm"), 0.0);
-                        double labelOffsetYmm = parseDouble(panel.getAttribute("labelOffsetYmm"), 0.0);
-                        String labelFontName = panel.getAttribute("labelFontName");
-                        if (labelFontName != null && labelFontName.trim().isEmpty()) {
-                            labelFontName = null;
-                        }
-                        int labelFontStyle = (int) Math.round(parseDouble(panel.getAttribute("labelFontStyle"), Font.PLAIN));
-                        int labelFontSize = (int) Math.round(parseDouble(panel.getAttribute("labelFontSize"), 12.0));
-                        String labelColorHex = panel.getAttribute("labelColorHex");
-                        if (labelColorHex != null && labelColorHex.trim().isEmpty()) {
-                            labelColorHex = null;
-                        }
-                        String svgFragment = readOptionalChildText(panel, "svgFragment");
-                        if (svgFragment != null && svgFragment.trim().isEmpty()) {
-                            svgFragment = null;
-                        }
-                        int renderedImageWidthPx = (int) Math.round(parseDouble(panel.getAttribute("renderedImageWidthPx"), -1.0));
-                        int renderedImageHeightPx = (int) Math.round(parseDouble(panel.getAttribute("renderedImageHeightPx"), -1.0));
-                        panels.add(new InfiniteCanvas.FigurePanelState(xMm, yMm, widthMm, heightMm,
-                            internalImageId,
-                                typeName,
-                                dataSource,
-                                sourceRectCoords,
-                            sourceRectPanelWidthMm,
-                            sourceRectPanelHeightMm,
-                                imageData,
-                                customProperties,
-                                imageContent,
-                                labelText,
-                                labelOffsetXmm,
-                                labelOffsetYmm,
-                                labelFontName,
-                                labelFontStyle,
-                                labelFontSize,
-                                labelColorHex,
-                                svgFragment,
-                                renderedImageWidthPx,
-                                renderedImageHeightPx,
-                                linkGroupId,
-                                parentPanelIndex,
-                                splitOrientation,
-                                splitGapMm));
-                    }
-                }
-
-                Element viewElement = firstChildElement(root, "view");
-                double zoomValue = canvas.getZoom();
-                int viewX = 0;
-                int viewY = 0;
-                if (viewElement != null) {
-                    zoomValue = parsePositiveOrDefault(viewElement.getAttribute("zoom"), canvas.getZoom());
-                    viewX = (int) Math.round(parseDouble(viewElement.getAttribute("viewX"), 0.0));
-                    viewY = (int) Math.round(parseDouble(viewElement.getAttribute("viewY"), 0.0));
-                }
-
-                canvas.applyStateSnapshot(new InfiniteCanvas.CanvasStateSnapshot(zoomValue, vertical, horizontal, panels));
-
-                JViewport viewport = scrollPane.getViewport();
-                viewport.setViewPosition(canvas.clampViewPosition(new Point(viewX, viewY), viewport));
-            } catch (Exception ex) {
-                JOptionPane.showMessageDialog(this,
-                        "Failed to open XML:\n" + ex.getMessage(),
-                        "Open Failed",
-                        JOptionPane.ERROR_MESSAGE);
-            }
-        }
-
-        private Element firstChildElement(Element root, String tagName) {
-            NodeList nodes = root.getElementsByTagName(tagName);
-            if (nodes.getLength() == 0) {
-                return null;
-            }
-            Node node = nodes.item(0);
-            return node instanceof Element ? (Element) node : null;
-        }
-
-        private String readOptionalChildText(Element parent, String tagName) {
-            Element child = firstChildElement(parent, tagName);
-            if (child == null) {
-                return null;
-            }
-            String text = child.getTextContent();
-            return text == null ? null : text;
-        }
-
-        private double parseDouble(String raw, double fallback) {
-            if (raw == null || raw.trim().isEmpty()) {
-                return fallback;
-            }
-            try {
-                return Double.parseDouble(raw.trim().replace(',', '.'));
-            } catch (NumberFormatException ex) {
-                return fallback;
-            }
-        }
-
-        private String encodeImageToBase64(BufferedImage image) {
-            try {
-                ByteArrayOutputStream out = new ByteArrayOutputStream();
-                ImageIO.write(image, "png", out);
-                return Base64.getEncoder().encodeToString(out.toByteArray());
-            } catch (Exception ex) {
-                return "";
-            }
-        }
-
-        private BufferedImage decodeImageFromBase64(String base64) {
-            if (base64 == null || base64.trim().isEmpty()) {
-                return null;
-            }
-            try {
-                byte[] bytes = Base64.getDecoder().decode(base64.getBytes(StandardCharsets.UTF_8));
-                return ImageIO.read(new ByteArrayInputStream(bytes));
-            } catch (Exception ex) {
-                return null;
-            }
-        }
-
-        private double parsePositiveOrDefault(String raw, double fallback) {
-            if (raw == null || raw.trim().isEmpty()) {
-                return fallback;
-            }
-
-            try {
-                double value = Double.parseDouble(raw.trim().replace(',', '.'));
-                return value > 0.0 ? value : fallback;
-            } catch (NumberFormatException ex) {
-                return fallback;
-            }
-        }
-
-        private void writeDataSourceElement(Document document, Element panelElement, DataSource dataSource) {
-            if (document == null || panelElement == null || dataSource == null) {
-                return;
-            }
-
-            Element element = document.createElement("datasource");
-            element.setAttribute("fileDirectory", safe(dataSource.getFileDirectory()));
-            element.setAttribute("fileName", safe(dataSource.getFileName()));
-            element.setAttribute("externalSource", safe(dataSource.getExternalSource()));
-            element.setAttribute("dimensions", serializeIntArray(dataSource.getDimensions()));
-            element.setAttribute("selectedSerie", Integer.toString(dataSource.getSelectedSerie()));
-            element.setAttribute("channel", Integer.toString(dataSource.getChannel()));
-            element.setAttribute("slice", Integer.toString(dataSource.getSlice()));
-            element.setAttribute("frame", Integer.toString(dataSource.getFrame()));
-            element.setAttribute("actChs", safe(dataSource.getActChs()));
-            element.setAttribute("compositeDisplayMode", Integer.toString(dataSource.getCompositeDisplayMode()));
-            element.setAttribute("pixelWidth", Double.toString(dataSource.getPixelWidth()));
-            element.setAttribute("unit", safe(dataSource.getUnit()));
-            element.setAttribute("angle", Double.toString(dataSource.getAngle()));
-            element.setAttribute("scaleFactor", Double.toString(dataSource.getScaleFactor()));
-            double[] range = dataSource.getDisplayRange();
-            element.setAttribute("displayMin", Double.toString(range[0]));
-            element.setAttribute("displayMax", Double.toString(range[1]));
-            element.setAttribute("label", safe(dataSource.getLabel()));
-            element.setAttribute("scalebarInfo", safe(dataSource.getScalebarInfo()));
-            element.setAttribute("fov", safe(dataSource.getFov()));
-
-            Element sourceX = document.createElement("sourceX");
-            sourceX.setTextContent(serializeDoubleArray(dataSource.getSourceX()));
-            element.appendChild(sourceX);
-
-            Element sourceY = document.createElement("sourceY");
-            sourceY.setTextContent(serializeDoubleArray(dataSource.getSourceY()));
-            element.appendChild(sourceY);
-
-            Element notes = document.createElement("notes");
-            notes.setTextContent(safe(dataSource.getNotes()));
-            element.appendChild(notes);
-
-            Element macro = document.createElement("macro");
-            macro.setTextContent(safe(dataSource.getMacro()));
-            element.appendChild(macro);
-
-            String[] channelLuts = dataSource.getChannelLuts();
-            double[] channelMins = dataSource.getChannelDisplayMins();
-            double[] channelMaxs = dataSource.getChannelDisplayMaxs();
-            if (channelLuts != null) {
-                for (int i = 0; i < channelLuts.length; i++) {
-                    Element channelDisplay = document.createElement("channelDisplay");
-                    channelDisplay.setAttribute("index", Integer.toString(i));
-                    channelDisplay.setAttribute("lut", safe(channelLuts[i]));
-                    if (channelMins != null && i < channelMins.length) {
-                        channelDisplay.setAttribute("min", Double.toString(channelMins[i]));
-                    }
-                    if (channelMaxs != null && i < channelMaxs.length) {
-                        channelDisplay.setAttribute("max", Double.toString(channelMaxs[i]));
-                    }
-                    element.appendChild(channelDisplay);
-                }
-            }
-
-            panelElement.appendChild(element);
-        }
-
-        private DataSource readDataSourceElement(Element panelElement) {
-            if (panelElement == null) {
-                return null;
-            }
-            Element element = firstChildElement(panelElement, "datasource");
-            if (element == null) {
-                return null;
-            }
-
-            DataSource dataSource = new DataSource();
-            dataSource.setFileDirectory(element.getAttribute("fileDirectory"));
-            dataSource.setFileName(element.getAttribute("fileName"));
-            dataSource.setExternalSource(element.getAttribute("externalSource"));
-            dataSource.setDimensions(parseIntArray(element.getAttribute("dimensions")));
-            dataSource.setSelectedSerie((int) Math.round(parseDouble(element.getAttribute("selectedSerie"), 0.0)));
-            dataSource.setChannel((int) Math.round(parseDouble(element.getAttribute("channel"), 1.0)));
-            dataSource.setSlice((int) Math.round(parseDouble(element.getAttribute("slice"), 1.0)));
-            dataSource.setFrame((int) Math.round(parseDouble(element.getAttribute("frame"), 1.0)));
-            String activeChannelMask = element.getAttribute("actChs");
-            dataSource.setActChs(activeChannelMask);
-            dataSource.setActiveChannels(parseActiveChannelMask(activeChannelMask));
-            dataSource.setPixelCalibration(
-                    parseDouble(element.getAttribute("pixelWidth"), 1.0),
-                    element.getAttribute("unit"));
-            dataSource.setAngle(parseDouble(element.getAttribute("angle"), 0.0));
-            dataSource.setScaleFactor(parseDouble(element.getAttribute("scaleFactor"), 1.0));
-            dataSource.setDisplayRange(
-                    parseDouble(element.getAttribute("displayMin"), -1.0),
-                    parseDouble(element.getAttribute("displayMax"), -1.0));
-            dataSource.setLabel(element.getAttribute("label"));
-            dataSource.setFov(element.getAttribute("fov"));
-
-            NodeList channelDisplays = element.getElementsByTagName("channelDisplay");
-            if (channelDisplays.getLength() > 0) {
-                int count = channelDisplays.getLength();
-                String[] luts = new String[count];
-                double[] mins = new double[count];
-                double[] maxs = new double[count];
-                Arrays.fill(mins, Double.NaN);
-                Arrays.fill(maxs, Double.NaN);
-                for (int i = 0; i < count; i++) {
-                    Element channelDisplay = (Element) channelDisplays.item(i);
-                    int index = (int) Math.round(parseDouble(channelDisplay.getAttribute("index"), i));
-                    if (index >= 0 && index < count) {
-                        luts[index] = channelDisplay.getAttribute("lut");
-                        mins[index] = parseDouble(channelDisplay.getAttribute("min"), Double.NaN);
-                        maxs[index] = parseDouble(channelDisplay.getAttribute("max"), Double.NaN);
-                    }
-                }
-                int mode = (int) Math.round(parseDouble(element.getAttribute("compositeDisplayMode"), -1.0));
-                dataSource.setCompositeDisplayState(mode, luts, mins, maxs);
-            }
-
-            String scalebarInfo = element.getAttribute("scalebarInfo");
-            if (scalebarInfo != null && !scalebarInfo.trim().isEmpty()) {
-                dataSource.setScalebarLength(1.0);
-            }
-
-            Element sourceX = firstChildElement(element, "sourceX");
-            Element sourceY = firstChildElement(element, "sourceY");
-            double[] x = sourceX == null ? null : parseDoubleArray(sourceX.getTextContent());
-            double[] y = sourceY == null ? null : parseDoubleArray(sourceY.getTextContent());
-            if (x != null && y != null && x.length == y.length) {
-                dataSource.setCoords(x, y);
-            }
-
-            Element notes = firstChildElement(element, "notes");
-            if (notes != null) {
-                dataSource.setNotes(notes.getTextContent());
-            }
-            Element macro = firstChildElement(element, "macro");
-            if (macro != null) {
-                dataSource.setMacro(macro.getTextContent());
-            }
-
-            return dataSource;
-        }
-
-        private String serializeDoubleArray(double[] values) {
-            if (values == null || values.length == 0) {
-                return "";
-            }
-            StringBuilder sb = new StringBuilder();
-            for (int i = 0; i < values.length; i++) {
-                if (i > 0) {
-                    sb.append(',');
-                }
-                sb.append(values[i]);
-            }
-            return sb.toString();
-        }
-
-        private String serializeIntArray(int[] values) {
-            if (values == null || values.length == 0) {
-                return "";
-            }
-            StringBuilder sb = new StringBuilder();
-            for (int i = 0; i < values.length; i++) {
-                if (i > 0) {
-                    sb.append(',');
-                }
-                sb.append(values[i]);
-            }
-            return sb.toString();
-        }
-
-        private int[] parseIntArray(String raw) {
-            if (raw == null || raw.trim().isEmpty()) {
-                return null;
-            }
-            String[] tokens = raw.split(",");
-            int[] values = new int[tokens.length];
-            try {
-                for (int i = 0; i < tokens.length; i++) {
-                    values[i] = Integer.parseInt(tokens[i].trim());
-                }
-                return values;
-            } catch (NumberFormatException ex) {
-                return null;
-            }
-        }
-
-        private boolean[] parseActiveChannelMask(String raw) {
-            if (raw == null || raw.trim().isEmpty()) {
-                return null;
-            }
-            String mask = raw.trim();
-            boolean[] active = new boolean[mask.length()];
-            for (int i = 0; i < mask.length(); i++) {
-                active[i] = mask.charAt(i) == '1';
-            }
-            return active;
-        }
-
-        private double[] parseDoubleArray(String raw) {
-            if (raw == null || raw.trim().isEmpty()) {
-                return null;
-            }
-            String[] parts = raw.split(",");
-            double[] values = new double[parts.length];
-            for (int i = 0; i < parts.length; i++) {
-                values[i] = parseDouble(parts[i], Double.NaN);
-                if (Double.isNaN(values[i])) {
-                    return null;
-                }
-            }
-            return values;
-        }
-
-        private double[][] parseSourceRectCoords(String raw) {
-            if (raw == null || raw.trim().isEmpty()) {
-                return null;
-            }
-            String[] points = raw.trim().split(";");
-            if (points.length != 4) {
-                return null;
-            }
-            double[] xVals = new double[4];
-            double[] yVals = new double[4];
-            for (int i = 0; i < points.length; i++) {
-                String[] xy = points[i].trim().split(",");
-                if (xy.length != 2) {
-                    return null;
-                }
-                xVals[i] = parseDouble(xy[0], Double.NaN);
-                yVals[i] = parseDouble(xy[1], Double.NaN);
-                if (Double.isNaN(xVals[i]) || Double.isNaN(yVals[i])) {
-                    return null;
-                }
-            }
-            return new double[][] { xVals, yVals };
-        }
-
-        private void assignDataSourcePath(DataSource dataSource, String path) {
-            if (dataSource == null || path == null || path.trim().isEmpty()) {
-                return;
-            }
-            String trimmed = path.trim();
-            int unix = trimmed.lastIndexOf('/');
-            int windows = trimmed.lastIndexOf('\\');
-            int split = Math.max(unix, windows);
-            if (split < 0) {
-                dataSource.setFileDirectory("");
-                dataSource.setFileName(trimmed);
-                return;
-            }
-            dataSource.setFileDirectory(trimmed.substring(0, split + 1));
-            dataSource.setFileName(trimmed.substring(split + 1));
-        }
-
-        private String safe(String value) {
-            return value == null ? "" : value;
-        }
-
-        private String formatMm(double value) {
-            DecimalFormatSymbols symbols = DecimalFormatSymbols.getInstance(Locale.US);
-            DecimalFormat fmt = new DecimalFormat("0.00", symbols);
-            return fmt.format(value);
-        }
-
-        private String formatCompact(double value) {
-            DecimalFormatSymbols symbols = DecimalFormatSymbols.getInstance(Locale.US);
-            DecimalFormat fmt = new DecimalFormat("0.###", symbols);
-            return fmt.format(value);
-        }
-
-        private String toHexColor(Color color) {
-            if (color == null) {
-                return "#000000";
-            }
-            return String.format(Locale.US, "#%02X%02X%02X", color.getRed(), color.getGreen(), color.getBlue());
-        }
-
-        private JTextField createEditableField(String initialValue) {
-            JTextField field = new JTextField(initialValue);
-            field.setMaximumSize(new Dimension(Integer.MAX_VALUE, 28));
-            return field;
-        }
-
-        private JTextField createReadOnlyField() {
-            JTextField field = new JTextField();
-            field.setMaximumSize(new Dimension(Integer.MAX_VALUE, 28));
-            field.setEditable(false);
-            return field;
-        }
-
-        private JPanel createLabeledFieldRow(String labelText, JTextField field) {
-            JPanel row = new JPanel(new GridLayout(1, 2, 6, 0));
-            row.setOpaque(false);
-            row.setMaximumSize(new Dimension(Integer.MAX_VALUE, 28));
-            row.add(new JLabel(labelText));
-            row.add(field);
-            return row;
-        }
-
-        private JPanel createLabeledComboRow(String labelText, JComboBox<String> comboBox) {
-            JPanel row = new JPanel(new GridLayout(1, 2, 6, 0));
-            row.setOpaque(false);
-            row.setMaximumSize(new Dimension(Integer.MAX_VALUE, 28));
-            row.add(new JLabel(labelText));
-            row.add(comboBox);
-            return row;
-        }
-
-        private JPanel createLabeledButtonRow(String labelText, JButton button) {
-            JPanel row = new JPanel(new GridLayout(1, 2, 6, 0));
-            row.setOpaque(false);
-            row.setMaximumSize(new Dimension(Integer.MAX_VALUE, 28));
-            row.add(new JLabel(labelText));
-            row.add(button);
-            return row;
-        }
-
-        private JPanel createLabeledTextAreaRow(String labelText, JTextArea textArea, JButton editButton) {
-            JPanel row = new JPanel(new BorderLayout(0, 4));
-            row.setOpaque(false);
-            row.setMaximumSize(new Dimension(Integer.MAX_VALUE, 184));
-            row.add(new JLabel(labelText), BorderLayout.NORTH);
-            JScrollPane scrollPane = new JScrollPane(textArea);
-            scrollPane.setPreferredSize(new Dimension(200, 120));
-            row.add(scrollPane, BorderLayout.CENTER);
-            if (editButton != null) {
-                row.add(editButton, BorderLayout.SOUTH);
-            }
-            return row;
-        }
-
-        private JPanel createLabeledFileRow(String labelText, JTextField field, JButton browseButton) {
-            JPanel row = new JPanel(new BorderLayout(0, 4));
-            row.setOpaque(false);
-            row.setMaximumSize(new Dimension(Integer.MAX_VALUE, 56));
-            row.add(new JLabel(labelText), BorderLayout.NORTH);
-
-            JPanel pickerRow = new JPanel(new BorderLayout(6, 0));
-            pickerRow.setOpaque(false);
-            pickerRow.add(field, BorderLayout.CENTER);
-            pickerRow.add(browseButton, BorderLayout.EAST);
-
-            row.add(pickerRow, BorderLayout.CENTER);
-            return row;
-        }
-
-        private JPanel createLabeledSliderRow(String labelText, JSlider slider, JLabel valueLabel) {
-            JPanel row = new JPanel(new BorderLayout(0, 4));
-            row.setOpaque(false);
-            row.setMaximumSize(new Dimension(Integer.MAX_VALUE, 52));
-            row.add(new JLabel(labelText), BorderLayout.NORTH);
-
-            JPanel sliderRow = new JPanel(new BorderLayout(6, 0));
-            sliderRow.setOpaque(false);
-            sliderRow.add(slider, BorderLayout.CENTER);
-            sliderRow.add(valueLabel, BorderLayout.EAST);
-
-            row.add(sliderRow, BorderLayout.CENTER);
-            return row;
-        }
-
-        private JPanel createLabeledSliderOnlyRow(JLabel label, JSlider slider) {
-            JPanel row = new JPanel(new BorderLayout(0, 4));
-            row.setOpaque(false);
-            row.setMaximumSize(new Dimension(Integer.MAX_VALUE, 52));
-            row.add(label, BorderLayout.NORTH);
-
-            row.add(slider, BorderLayout.CENTER);
-            return row;
-        }
-
-        private void addScaleBarSizeEditor(FigurePanelSnapshot snapshot, String key, String value) {
-            ScaleBarControlModel model = buildScaleBarControlModel(snapshot, value);
-            JLabel label = new JLabel();
-            JSlider slider = new JSlider(0, model.stepValues.size() - 1, model.selectedIndex);
-            slider.setSnapToTicks(false);
-            slider.setPaintTicks(false);
-            slider.setPaintLabels(false);
-
-            final String propertyKey = key;
-            Runnable updateLabel = () -> {
-                int idx = Math.max(0, Math.min(model.stepValues.size() - 1, slider.getValue()));
-                double selected = model.stepValues.get(idx);
-                if (selected <= 0.0) {
-                    label.setText("scalebar (0 " + model.unitLabel + ")");
-                } else {
-                    label.setText("scalebar (" + formatCompact(selected) + " " + model.unitLabel + ")");
-                }
-            };
-            Runnable applySliderSelection = () -> {
-                int idx = Math.max(0, Math.min(model.stepValues.size() - 1, slider.getValue()));
-                double selected = model.stepValues.get(idx);
-                updateLabel.run();
-                showScaleBarStatus(selected, model.unitLabel);
-                if (!slider.getValueIsAdjusting()) {
-                    boolean wasVisible = false;
-                    InfiniteCanvas.FigurePanelItem selectedPanel = this.canvas.selectedFigurePanel;
-                    if (selectedPanel != null && selectedPanel.customProperties != null) {
-                        String previous = selectedPanel.customProperties.get(SCALEBAR_SIZE_PROPERTY_KEY);
-                        double previousValue = parseDouble(previous, Double.NaN);
-                        wasVisible = Double.isFinite(previousValue) && previousValue > 0.0;
-                    }
-
-                    String storedValue = selected <= 0.0 ? "" : formatCompact(selected);
-                    canvas.setSelectedFigurePanelCustomProperty(propertyKey, storedValue);
-
-                    if (selected <= 0.0) {
-                        if (selectedPanel != null && selectedPanel.customProperties != null) {
-                            selectedPanel.customProperties.remove(SCALEBAR_COLOR_PROPERTY_KEY);
-                        }
-                    } else {
-                        boolean hasStoredColor = selectedPanel != null
-                                && selectedPanel.customProperties != null
-                                && selectedPanel.customProperties.get(SCALEBAR_COLOR_PROPERTY_KEY) != null
-                                && !selectedPanel.customProperties.get(SCALEBAR_COLOR_PROPERTY_KEY).trim().isEmpty();
-                        if (!wasVisible || !hasStoredColor) {
-                            String foregroundHex = toHexColor(Toolbar.getForegroundColor());
-                            canvas.setSelectedFigurePanelCustomProperty(SCALEBAR_COLOR_PROPERTY_KEY, foregroundHex);
-                        }
-                    }
-                }
-                canvas.repaint();
-            };
-
-            updateLabel.run();
-            slider.addChangeListener(e -> applySliderSelection.run());
-
-            this.providerPropertyEditors.put(key, slider);
-            this.providerPropertiesPanel.add(createLabeledSliderOnlyRow(label, slider));
-            this.providerPropertiesPanel.add(Box.createVerticalStrut(4));
-        }
-
-        private ScaleBarControlModel buildScaleBarControlModel(FigurePanelSnapshot snapshot, String rawValue) {
-            InfiniteCanvas.FigurePanelItem panel = this.canvas.selectedFigurePanel;
-            String unit = "px";
-            double pixelWidth = 1.0;
-            int renderedWidthPx = 1;
-
-            if (panel != null && panel.imageData != null) {
-                String sourceUnit = panel.imageData.getUnit();
-                if (sourceUnit != null && !sourceUnit.trim().isEmpty()
-                        && !"pixel".equalsIgnoreCase(sourceUnit.trim())
-                        && !"pixels".equalsIgnoreCase(sourceUnit.trim())
-                        && !"px".equalsIgnoreCase(sourceUnit.trim())) {
-                    unit = sourceUnit.trim();
-                    pixelWidth = panel.imageData.getPixelWidth();
-                    if (!Double.isFinite(pixelWidth) || pixelWidth <= 0.0) {
-                        pixelWidth = 1.0;
-                    }
-                }
-            }
-
-            if (panel != null) {
-                if (panel.renderedImageWidthPx > 0) {
-                    renderedWidthPx = panel.renderedImageWidthPx;
-                } else if (panel.imageContent != null) {
-                    renderedWidthPx = Math.max(1, panel.imageContent.getWidth());
-                } else {
-                    double dpi = parsePositiveOrDefault(this.figureDpiField.getText(), DEFAULT_FIGURE_DPI);
-                    renderedWidthPx = Math.max(1, (int) Math.round(panel.widthMm / 25.4 * dpi));
-                }
-            }
-
-            int maxWidthPx = Math.max(1, (int) Math.floor(renderedWidthPx * (2.0 / 3.0)));
-            double maxValue = Math.max(1e-6, "px".equals(unit) ? maxWidthPx : maxWidthPx * pixelWidth);
-            List<Double> steps = buildScaleBarStepValues(maxValue);
-
-            double selectedValue = Double.NaN;
-            if (rawValue != null && !rawValue.trim().isEmpty()) {
-                selectedValue = parseDouble(rawValue.trim(), Double.NaN);
-            }
-            int selectedIndex = 0;
-            if (Double.isFinite(selectedValue) && selectedValue > 0.0) {
-                double clamped = Math.max(steps.get(0), Math.min(maxValue, selectedValue));
-                selectedIndex = findClosestScaleBarStepIndex(steps, clamped);
-            }
-
-            return new ScaleBarControlModel(unit, maxValue, steps, selectedIndex);
-        }
-
-        private List<Double> buildScaleBarStepValues(double maxValue) {
-            List<Double> candidates = new ArrayList<>();
-            if (!Double.isFinite(maxValue) || maxValue <= 0.0) {
-                candidates.add(1.0);
-                candidates.add(2.0);
-                candidates.add(5.0);
-                candidates.add(10.0);
-                candidates.add(20.0);
-                return candidates;
-            }
-
-            for (int exp = -6; exp <= 9; exp++) {
-                double base = Math.pow(10.0, exp);
-                double[] factors = { 1.0, 2.0, 5.0 };
-                for (double factor : factors) {
-                    double value = factor * base;
-                    if (value <= maxValue + 1e-9) {
-                        candidates.add(value);
-                    }
-                }
-            }
-
-            if (candidates.isEmpty()) {
-                candidates.add(maxValue);
-            }
-
-            int from = Math.max(0, candidates.size() - 5);
-            List<Double> steps = new ArrayList<>(candidates.subList(from, candidates.size()));
-            while (steps.size() < 5) {
-                double smallest = steps.get(0);
-                double next = smallest / (smallest >= 1.0 ? 2.0 : 2.5);
-                if (!Double.isFinite(next) || next <= 0.0) {
-                    next = smallest;
-                }
-                steps.add(0, next);
-            }
-
-            steps.add(0, 0.0);
-            return steps;
-        }
-
-        private int findClosestScaleBarStepIndex(List<Double> steps, double value) {
-            int closest = 0;
-            double bestDistance = Double.POSITIVE_INFINITY;
-            for (int i = 0; i < steps.size(); i++) {
-                double distance = Math.abs(steps.get(i) - value);
-                if (distance < bestDistance) {
-                    bestDistance = distance;
-                    closest = i;
-                }
-            }
-            return closest;
-        }
-
-        private static final class ScaleBarControlModel {
-            private final String unitLabel;
-            private final List<Double> stepValues;
-            private final int selectedIndex;
-
-            private ScaleBarControlModel(String unitLabel,
-                    double maxValue,
-                    List<Double> stepValues,
-                    int selectedIndex) {
-                this.unitLabel = unitLabel;
-                this.stepValues = stepValues;
-                this.selectedIndex = selectedIndex;
-            }
-        }
-
-        private int parseIntInRange(String raw, int min, int max, int fallback) {
-            if (raw == null || raw.trim().isEmpty()) {
-                return fallback;
-            }
-            try {
-                int value = Integer.parseInt(raw.trim());
-                if (value < min) {
-                    return min;
-                }
-                if (value > max) {
-                    return max;
-                }
-                return value;
-            } catch (NumberFormatException ex) {
-                return fallback;
-            }
-        }
-
-        private JPanel createButtonRow(JButton... buttons) {
-            JPanel row = new JPanel(new GridLayout(1, buttons.length, 6, 0));
-            row.setOpaque(false);
-            row.setMaximumSize(new Dimension(Integer.MAX_VALUE, 28));
-            for (JButton button : buttons) {
-                row.add(button);
-            }
-            return row;
-        }
-
-        private void clearPanelPropertyFields() {
-            this.panelXField.setText("-");
-            this.panelYField.setText("-");
-            this.panelWidthField.setText("-");
-            this.panelHeightField.setText("-");
-            this.panelDataSourceField.setText("-");
-            this.panelLabelField.setText("");
-            this.providerPropertiesPanel.removeAll();
-            this.providerPropertyEditors.clear();
-            this.providerPropertiesPanel.revalidate();
-            this.providerPropertiesPanel.repaint();
-            selectDefaultPanelType();
-        }
-
-        private void selectDefaultPanelType() {
-            if (this.panelTypeCombo.getItemCount() == 0) {
-                return;
-            }
-            if (this.contentProviders.containsKey(DEFAULT_PANEL_TYPE)) {
-                this.panelTypeCombo.setSelectedItem(DEFAULT_PANEL_TYPE);
-            } else {
-                this.panelTypeCombo.setSelectedIndex(0);
-            }
-        }
-    }
-
-    private interface ZoomListener {
-        void zoomChanged(double newZoom);
-    }
-
-    private interface MousePositionListener {
-        void mousePositionChanged(double xMm, double yMm);
-    }
-
-    private interface SelectionListener {
-        void selectionChanged(FigurePanelSnapshot snapshot);
-    }
-
-    private interface PreviewModeListener {
-        void previewModeChanged(boolean previewEnabled);
-    }
-
-    private interface PanelDoubleClickListener {
-        void panelDoubleClicked();
-    }
-
-    private interface PanelContextMenuListener {
-        void showContextMenu(FigurePanelSnapshot snapshot, Component invoker, int x, int y);
-    }
-
-    private interface NestedPanelDropListener {
-        void nestedPanelsSwapped(int firstPanelId, int secondPanelId);
-    }
-
-    private interface LinkedViewUpdateListener {
-        void linkedViewUpdated(int sourcePanelId);
-    }
-
-    private enum SplitOrientation {
-        HORIZONTAL,
-        VERTICAL
-    }
-
-    private static final class FigurePanelSnapshot {
-        private final double xMm;
-        private final double yMm;
-        private final double widthMm;
-        private final double heightMm;
-        private final String typeName;
-        private final String dataSource;
-        private final String labelText;
-        private final int selectedItemId;
-        private final Map<String, String> customProperties;
-        private final boolean isGuideSelection;
-        private final int guideOrientation;
-        private final double guidePositionMm;
-
-        private FigurePanelSnapshot(double xMm, double yMm, double widthMm, double heightMm, String typeName,
-                int selectedItemId,
-            String dataSource, String labelText, Map<String, String> customProperties) {
-            this.xMm = xMm;
-            this.yMm = yMm;
-            this.widthMm = widthMm;
-            this.heightMm = heightMm;
-            this.typeName = typeName;
-            this.selectedItemId = selectedItemId;
-            this.dataSource = dataSource;
-            this.labelText = labelText;
-            this.customProperties = customProperties;
-            this.isGuideSelection = false;
-            this.guideOrientation = 0;
-            this.guidePositionMm = Double.NaN;
-        }
-
-        private FigurePanelSnapshot(int guideOrientation, double guidePositionMm) {
-            this.xMm = 0.0;
-            this.yMm = 0.0;
-            this.widthMm = 0.0;
-            this.heightMm = 0.0;
-            this.typeName = GUIDE_ITEM_TYPE;
-            this.selectedItemId = 0;
-            this.dataSource = null;
-            this.labelText = null;
-            this.customProperties = new LinkedHashMap<>();
-            this.isGuideSelection = true;
-            this.guideOrientation = guideOrientation;
-            this.guidePositionMm = guidePositionMm;
-        }
-    }
-
-    private static final class InfiniteCanvas extends JPanel {
-
-        private static final int WORLD_SIZE_MM = 50000;
-        private static final double BASE_PIXELS_PER_MM = 4.0;
-        private static final double MIN_ZOOM = 0.05;
-        private static final double MAX_ZOOM = 16.0;
-        private static final double MIN_PANEL_SIZE_MM = 1.0;
-        private static final double CHILD_SPLIT_GAP_MM = 1.0;
-        private static final int HANDLE_SIZE_PX = 8;
-        private static final int PANEL_ACTION_HANDLE_SIZE_PX = 10;
-        private static final int SPLIT_HANDLE_RADIUS_PX = 6;
-        private static final int GUIDE_HANDLE_SIZE_PX = 10;
-        private static final int GUIDE_HANDLE_OFFSET_PX = 12;
-        private static final int SNAP_DISTANCE_PX = 10;
-        private static final int DRAW_CREATE_THRESHOLD_PX = 4;
-        private static final BufferedImage EMPTY_CANVAS_ROCKET = loadEmptyCanvasRocket();
-        private static final List<String> REQUIRED_UPDATE_SITES = loadRequiredUpdateSites();
-
-        private final List<Double> verticalGuidesMm = new ArrayList<>();
-        private final List<Double> horizontalGuidesMm = new ArrayList<>();
-        private final List<FigurePanelItem> figurePanels = new ArrayList<>();
-        private int nextPanelInternalImageId = -1;
-
-        private double zoom = 1.0;
-        private int draggedGuideOrientation = 0;
-        private double draggedGuideMm = 0.0;
-        private Point panAnchorView;
-        private Point panAnchorPointer;
-        private ZoomListener zoomListener;
-        private MousePositionListener mousePositionListener;
-        private SelectionListener selectionListener;
-        private FigurePanelItem selectedFigurePanel;
-        private final Set<FigurePanelItem> selectedFigurePanels = new LinkedHashSet<>();
-        private InteractionMode interactionMode = InteractionMode.NONE;
-        private double dragOffsetXmm;
-        private double dragOffsetYmm;
-        private double drawStartXmm;
-        private double drawStartYmm;
-        private boolean drawStartedOnPage;
-        private Point drawStartPointPx;
-        private Point marqueeStartPointPx;
-        private Point marqueeCurrentPointPx;
-        private FigurePanelItem marqueeClickPanel;
-        private FigurePanelItem lastClickedPanel;
-        private Point nestedDragStartPointPx;
-        private Point nestedDragCurrentPointPx;
-        private boolean nestedDragStarted;
-        private FigurePanelItem activeFigurePanel;
-        private double resizeAnchorXmm;
-        private double resizeAnchorYmm;
-        private int activeGuideOrientation = 0;
-        private int activeGuideIndex = -1;
-        private SplitHandleHit activeSplitHandle;
-        private int selectedGuideOrientation = 0;
-        private int selectedGuideIndex = -1;
-        private FigurePanelState copiedFigurePanelState;
-        private LabelStyle copiedPanelLabelStyle;
-        private DisplaySettings copiedDisplaySettings;
-        private LutSettings copiedLutSettings;
-        private boolean previewMode = false;
-        private PreviewModeListener previewModeListener;
-        private PanelDoubleClickListener panelDoubleClickListener;
-        private PanelContextMenuListener panelContextMenuListener;
-        private NestedPanelDropListener nestedPanelDropListener;
-        private LinkedViewUpdateListener linkedViewUpdateListener;
-        private double labelCornerSnapThresholdMm = 1.0;
-        private final Rectangle updateSitesLinkBounds = new Rectangle();
-        private final Map<String, Boolean> updateSiteStatuses = new LinkedHashMap<>();
-        private Object updateService;
-
-        private InfiniteCanvas() {
-            setOpaque(true);
-            setBackground(Color.WHITE);
-            setFocusable(true);
-            setRequestFocusEnabled(true);
-            updatePreferredSize();
-            installMouseControls();
-        }
-
-        private void setZoomListener(ZoomListener listener) {
-            this.zoomListener = listener;
-        }
-
-        private void setMousePositionListener(MousePositionListener listener) {
-            this.mousePositionListener = listener;
-        }
-
-        private void setSelectionListener(SelectionListener listener) {
-            this.selectionListener = listener;
-        }
-
-        private void setPreviewModeListener(PreviewModeListener listener) {
-            this.previewModeListener = listener;
-        }
-
-        private void setPanelDoubleClickListener(PanelDoubleClickListener listener) {
-            this.panelDoubleClickListener = listener;
-        }
-
-        private void setPanelContextMenuListener(PanelContextMenuListener listener) {
-            this.panelContextMenuListener = listener;
-        }
-
-        private void setNestedPanelDropListener(NestedPanelDropListener listener) {
-            this.nestedPanelDropListener = listener;
-        }
-
-        private void setLinkedViewUpdateListener(LinkedViewUpdateListener listener) {
-            this.linkedViewUpdateListener = listener;
-        }
-
-        private void setLabelCornerSnapThresholdMm(double thresholdMm) {
-            this.labelCornerSnapThresholdMm = Math.max(0.0, thresholdMm);
-        }
-
-        private void setPreviewMode(boolean previewMode) {
-            if (this.previewMode == previewMode) {
-                return;
-            }
-            this.previewMode = previewMode;
-            if (this.previewModeListener != null) {
-                this.previewModeListener.previewModeChanged(this.previewMode);
-            }
-            repaint();
-        }
-
-        private double getZoom() {
-            return zoom;
-        }
-
-        private double getPixelsPerMm() {
-            return BASE_PIXELS_PER_MM * zoom;
-        }
-
-        private int allocatePanelInternalImageId() {
-            int candidate = nextPanelInternalImageId;
-            while (candidate >= 0 || isPanelInternalImageIdInUse(candidate)) {
-                candidate = nextMoreNegative(candidate);
-            }
-            nextPanelInternalImageId = nextMoreNegative(candidate);
-            return candidate;
-        }
-
-        private String getPanelIdsString() {
-            StringBuilder ids = new StringBuilder();
-            for (FigurePanelItem panel : figurePanels) {
-                if (panel == null) {
-                    continue;
-                }
-                if (ids.length() > 0) {
-                    ids.append(';');
-                }
-                ids.append(panel.internalImageId);
-            }
-            return ids.toString();
-        }
-
-        private String getPanelBoundsCsv(int panelItemId) {
-            FigurePanelItem panel = findFigurePanelByItemId(panelItemId);
-            if (panel == null) {
-                return "";
-            }
-            return Double.toString(panel.xMm) + ";"
-                    + Double.toString(panel.yMm) + ";"
-                    + Double.toString(panel.widthMm) + ";"
-                    + Double.toString(panel.heightMm);
-        }
-
-        private boolean adjustPanelByItemId(int panelItemId, double xMm, double yMm,
-                double widthMm, double heightMm) {
-            FigurePanelItem panel = findFigurePanelByItemId(panelItemId);
-            if (panel == null) {
-                return false;
-            }
-
-            double oldWidth = panel.widthMm;
-            double oldHeight = panel.heightMm;
-            panel.xMm = xMm;
-            panel.yMm = yMm;
-            panel.widthMm = Math.max(MIN_PANEL_SIZE_MM, widthMm);
-            panel.heightMm = Math.max(MIN_PANEL_SIZE_MM, heightMm);
-            clearScaleBarAttachmentOnResize(panel, oldWidth, oldHeight, panel.widthMm, panel.heightMm);
-            relayoutContainerDescendants(panel);
-            notifySelectionChanged();
-            repaint();
-            return true;
-        }
-
-        private int normalizePanelInternalImageId(int candidate, java.util.Set<Integer> usedIds) {
-            if (candidate < 0 && !usedIds.contains(candidate)) {
-                usedIds.add(candidate);
-                return candidate;
-            }
-            int replacement = nextPanelInternalImageId;
-            while (replacement >= 0 || usedIds.contains(replacement)) {
-                replacement = nextMoreNegative(replacement);
-            }
-            usedIds.add(replacement);
-            nextPanelInternalImageId = nextMoreNegative(replacement);
-            return replacement;
-        }
-
-        private boolean isPanelInternalImageIdInUse(int candidate) {
-            for (FigurePanelItem panel : figurePanels) {
-                if (panel.internalImageId == candidate) {
-                    return true;
-                }
-            }
-            return false;
-        }
-
-        private int nextMoreNegative(int value) {
-            return value == Integer.MIN_VALUE ? -1 : value - 1;
-        }
-
-        private void setZoom(double targetZoom, Point viewportPoint) {
-            double clamped = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, targetZoom));
-            double oldZoom = this.zoom;
-            if (Math.abs(clamped - oldZoom) < 1e-9) {
-                return;
-            }
-
-            JViewport viewport = getViewport();
-            Point viewPos = viewport != null ? viewport.getViewPosition() : new Point(0, 0);
-            Point anchor = viewportPoint;
-            if (anchor == null && viewport != null) {
-                anchor = new Point(viewport.getWidth() / 2, viewport.getHeight() / 2);
-            }
-
-            double anchorMmX = 0.0;
-            double anchorMmY = 0.0;
-            if (anchor != null) {
-                int anchorViewX = viewPos.x + anchor.x;
-                int anchorViewY = viewPos.y + anchor.y;
-                anchorMmX = xPixelToMm(anchorViewX);
-                anchorMmY = yPixelToMm(anchorViewY);
-            }
-
-            this.zoom = clamped;
-            updatePreferredSize();
-            revalidate();
-
-            if (viewport != null && anchor != null) {
-                int anchorViewX = mmToXPixel(anchorMmX);
-                int anchorViewY = mmToYPixel(anchorMmY);
-                int newX = anchorViewX - anchor.x;
-                int newY = anchorViewY - anchor.y;
-                viewport.setViewPosition(clampToViewport(new Point(newX, newY), viewport));
-            }
-
-            if (zoomListener != null) {
-                zoomListener.zoomChanged(this.zoom);
-            }
-
-            repaint();
-        }
-
-        private void setDraggedGuide(boolean active, int orientation, double guideMm) {
-            if (!active) {
-                this.draggedGuideOrientation = 0;
-                repaint();
-                return;
-            }
-            this.draggedGuideOrientation = orientation;
-            this.draggedGuideMm = guideMm;
-            repaint();
-        }
-
-        private void commitGuide(int orientation, double guideMm) {
-            if (orientation > 0) {
-                verticalGuidesMm.add(guideMm);
-            } else {
-                horizontalGuidesMm.add(guideMm);
-            }
-            repaint();
-        }
-
-        private CanvasStateSnapshot captureStateSnapshot() {
-            List<Double> vertical = new ArrayList<>(verticalGuidesMm);
-            List<Double> horizontal = new ArrayList<>(horizontalGuidesMm);
-            List<FigurePanelState> panels = new ArrayList<>();
-            Map<FigurePanelItem, Integer> panelIndexes = new HashMap<>();
-            for (int i = 0; i < figurePanels.size(); i++) {
-                panelIndexes.put(figurePanels.get(i), i);
-            }
-            for (FigurePanelItem panel : figurePanels) {
-                int parentIndex = -1;
-                if (panel.parentContainer != null) {
-                    Integer mapped = panelIndexes.get(panel.parentContainer);
-                    parentIndex = mapped == null ? -1 : mapped.intValue();
-                }
-                panels.add(new FigurePanelState(panel.xMm, panel.yMm, panel.widthMm, panel.heightMm,
-                    panel.internalImageId,
-                        panel.typeName,
-                        panel.dataSource,
-                        panel.sourceRectCoords,
-                        panel.sourceRectPanelWidthMm,
-                        panel.sourceRectPanelHeightMm,
-                        panel.imageData == null ? new DataSource() : panel.imageData.clone(),
-                        new LinkedHashMap<>(panel.customProperties),
-                        panel.imageContent,
-                        panel.labelText,
-                        panel.labelOffsetXmm,
-                        panel.labelOffsetYmm,
-                        panel.labelFontName,
-                        panel.labelFontStyle,
-                        panel.labelFontSize,
-                        panel.labelColorHex,
-                        panel.svgFragment,
-                        panel.renderedImageWidthPx,
-                        panel.renderedImageHeightPx,
-                        panel.linkGroupId,
-                        parentIndex,
-                        panel.splitOrientation,
-                        panel.splitGapMm));
-            }
-            return new CanvasStateSnapshot(zoom, vertical, horizontal, panels);
-        }
-
-        private void applyStateSnapshot(CanvasStateSnapshot snapshot) {
-            if (snapshot == null) {
-                return;
-            }
-
-            setZoom(snapshot.zoom, null);
-
-            verticalGuidesMm.clear();
-            verticalGuidesMm.addAll(snapshot.verticalGuidesMm);
-
-            horizontalGuidesMm.clear();
-            horizontalGuidesMm.addAll(snapshot.horizontalGuidesMm);
-
-            figurePanels.clear();
-            nextPanelInternalImageId = -1;
-            java.util.Set<Integer> usedIds = new java.util.HashSet<>();
-            for (FigurePanelState panel : snapshot.figurePanels) {
-                int normalizedId = normalizePanelInternalImageId(panel.internalImageId, usedIds);
-                FigurePanelItem item = new FigurePanelItem(panel.xMm, panel.yMm, panel.widthMm, panel.heightMm,
-                        normalizedId);
-                item.typeName = panel.typeName;
-                item.dataSource = panel.dataSource;
-                item.sourceRectCoords = panel.sourceRectCoords;
-                item.sourceRectPanelWidthMm = panel.sourceRectPanelWidthMm;
-                item.sourceRectPanelHeightMm = panel.sourceRectPanelHeightMm;
-                item.imageData = panel.imageData == null ? new DataSource() : panel.imageData.clone();
-                item.customProperties = new LinkedHashMap<>(panel.customProperties);
-                item.imageContent = panel.imageContent;
-                item.labelText = panel.labelText;
-                item.labelOffsetXmm = panel.labelOffsetXmm;
-                item.labelOffsetYmm = panel.labelOffsetYmm;
-                item.labelFontName = panel.labelFontName;
-                item.labelFontStyle = panel.labelFontStyle;
-                item.labelFontSize = panel.labelFontSize;
-                item.labelColorHex = panel.labelColorHex;
-                item.svgFragment = panel.svgFragment;
-                item.renderedImageWidthPx = panel.renderedImageWidthPx;
-                item.renderedImageHeightPx = panel.renderedImageHeightPx;
-                item.linkGroupId = FIGUREJ_PANEL_TYPE.equals(item.typeName) ? panel.linkGroupId : 0;
-                item.splitOrientation = panel.splitOrientation;
-                item.splitGapMm = panel.splitGapMm;
-                if (item.imageContent != null && (item.renderedImageWidthPx <= 0 || item.renderedImageHeightPx <= 0)) {
-                    item.renderedImageWidthPx = item.imageContent.getWidth();
-                    item.renderedImageHeightPx = item.imageContent.getHeight();
-                }
-                figurePanels.add(item);
-            }
-
-            for (int i = 0; i < snapshot.figurePanels.size(); i++) {
-                FigurePanelState state = snapshot.figurePanels.get(i);
-                if (state.parentPanelIndex < 0 || state.parentPanelIndex >= figurePanels.size()) {
-                    continue;
-                }
-                FigurePanelItem child = figurePanels.get(i);
-                FigurePanelItem parent = figurePanels.get(state.parentPanelIndex);
-                child.parentContainer = parent;
-                if (!parent.childPanels.contains(child)) {
-                    parent.childPanels.add(child);
-                }
-            }
-
-            for (FigurePanelItem panel : figurePanels) {
-                if (panel != null && !panel.childPanels.isEmpty()) {
-                    clearPanelLabel(panel);
-                }
-            }
-            Set<Integer> loadedLinkGroups = new LinkedHashSet<>();
-            for (FigurePanelItem panel : figurePanels) {
-                if (panel != null && panel.linkGroupId > 0) {
-                    loadedLinkGroups.add(panel.linkGroupId);
-                }
-            }
-            dissolveSingletonLinkGroups(loadedLinkGroups);
-
-            selectedFigurePanel = null;
-            selectedFigurePanels.clear();
-            clearGuideSelectionInternal();
-            interactionMode = InteractionMode.NONE;
-            notifySelectionChanged();
-            repaint();
-        }
-
-        private void installMouseControls() {
-            MouseAdapter adapter = new MouseAdapter() {
-                private FigurePanelItem pressedPanel;
-
-                @Override
-                public void mousePressed(MouseEvent e) {
-                    pressedPanel = null;
-                    reportMousePosition(e.getPoint());
-
-                    if (figurePanels.isEmpty() && SwingUtilities.isLeftMouseButton(e)
-                            && updateSitesLinkBounds.contains(e.getPoint())) {
-                        ij.IJ.doCommand("Update...");
-                        e.consume();
-                        return;
-                    }
-
-                    if (SwingUtilities.isRightMouseButton(e) || e.isPopupTrigger()) {
-                        double popupXmm = xPixelToMm(e.getX());
-                        double popupYmm = yPixelToMm(e.getY());
-                        FigurePanelItem popupPanel = findFigurePanelAt(popupXmm, popupYmm);
-                        if (popupPanel != null) {
-                            requestCanvasFocusForShortcuts();
-                            selectFigurePanelForMove(popupPanel);
-                            if (panelContextMenuListener != null) {
-                                panelContextMenuListener.showContextMenu(
-                                        getSelectedFigurePanelSnapshot(), InfiniteCanvas.this, e.getX(), e.getY());
-                            }
-                            e.consume();
-                        }
-                        return;
-                    }
-
-                    if (SwingUtilities.isMiddleMouseButton(e)
-                            || (SwingUtilities.isLeftMouseButton(e) && e.isAltDown())) {
-                        JViewport vp = getViewport();
-                        if (vp != null) {
-                            panAnchorView = vp.getViewPosition();
-                            panAnchorPointer = e.getPoint();
-                            interactionMode = InteractionMode.PAN;
-                        }
-                        return;
-                    }
-
-                    if (!SwingUtilities.isLeftMouseButton(e)) {
-                        return;
-                    }
-
-                    double xMm = xPixelToMm(e.getX());
-                    double yMm = yPixelToMm(e.getY());
-                    FigurePanelItem clickedPanel = findFigurePanelAt(xMm, yMm);
-
-                    GuideHandleHit guideHandleHit = findGuideHandleHit(e.getPoint());
-                    if (guideHandleHit != null) {
-                        selectGuide(guideHandleHit.orientation, guideHandleHit.index);
-                        interactionMode = InteractionMode.GUIDE_ADJUST;
-                        activeGuideOrientation = guideHandleHit.orientation;
-                        activeGuideIndex = guideHandleHit.index;
-                        return;
-                    }
-
-                    if (e.isShiftDown()) {
-                        requestCanvasFocusForShortcuts();
-                        marqueeStartPointPx = e.getPoint();
-                        marqueeCurrentPointPx = e.getPoint();
-                        marqueeClickPanel = findFigurePanelAt(xMm, yMm);
-                        interactionMode = InteractionMode.MARQUEE;
-                        repaint();
-                        return;
-                    }
-
-                    PanelActionHandleHit panelActionHandleHit = findPanelActionHandleHit(e.getPoint());
-                    if (panelActionHandleHit != null) {
-                        requestCanvasFocusForShortcuts();
-                        if (panelActionHandleHit.handleType == PanelActionHandleType.SELECT_PANEL) {
-                            selectFigurePanelForMove(panelActionHandleHit.panel);
-                            activeFigurePanel = panelActionHandleHit.panel;
-                            interactionMode = InteractionMode.MOVE;
-                            dragOffsetXmm = xMm - panelActionHandleHit.panel.xMm;
-                            dragOffsetYmm = yMm - panelActionHandleHit.panel.yMm;
-                        } else {
-                            interactionMode = InteractionMode.NONE;
-                        }
-                        return;
-                    }
-
-                    HandleHit handleHit = findHandleHit(e.getPoint());
-                    if (handleHit != null) {
-                        requestCanvasFocusForShortcuts();
-                        setSelectedFigurePanel(handleHit.panel);
-                        activeFigurePanel = handleHit.panel;
-                        interactionMode = InteractionMode.RESIZE;
-                        initializeResizeAnchor(handleHit.panel, handleHit.handleType);
-                        return;
-                    }
-
-                    SplitHandleHit splitHandleHit = findSplitHandleHit(e.getPoint());
-                    if (splitHandleHit != null) {
-                        requestCanvasFocusForShortcuts();
-                        setSelectedFigurePanel(splitHandleHit.targetChildPanel);
-                        activeSplitHandle = splitHandleHit;
-                        interactionMode = InteractionMode.SPLIT_ADJUST;
-                        return;
-                    }
-
-                    LabelHit labelHit = findLabelHit(e.getPoint());
-                    if (labelHit != null) {
-                        requestCanvasFocusForShortcuts();
-                        setSelectedFigurePanel(labelHit.parentPanel);
-                        activeFigurePanel = labelHit.parentPanel;
-                        interactionMode = InteractionMode.LABEL_MOVE;
-                        dragOffsetXmm = xMm - (labelHit.parentPanel.xMm + labelHit.parentPanel.labelOffsetXmm);
-                        dragOffsetYmm = yMm - (labelHit.parentPanel.yMm + labelHit.parentPanel.labelOffsetYmm);
-                        return;
-                    }
-
-                    ScaleBarHit scaleBarHit = findScaleBarHit(e.getPoint());
-                    if (scaleBarHit != null) {
-                        requestCanvasFocusForShortcuts();
-                        setSelectedFigurePanel(scaleBarHit.parentPanel);
-                        activeFigurePanel = scaleBarHit.parentPanel;
-                        interactionMode = InteractionMode.SCALEBAR_MOVE;
-                        dragOffsetXmm = xMm - (scaleBarHit.parentPanel.xMm + scaleBarHit.geometry.xMm);
-                        dragOffsetYmm = yMm - (scaleBarHit.parentPanel.yMm + scaleBarHit.geometry.yMm);
-                        return;
-                    }
-
-                    FigurePanelItem hitPanel = clickedPanel;
-                    if (isPage(hitPanel)) {
-                        drawStartedOnPage = true;
-                        hitPanel = null;
-                    }
-                    if (hitPanel != null) {
-                        requestCanvasFocusForShortcuts();
-                        selectFigurePanelForMove(hitPanel);
-                        pressedPanel = hitPanel;
-                        if (hitPanel.parentContainer != null) {
-                            activeFigurePanel = hitPanel;
-                            nestedDragStartPointPx = e.getPoint();
-                            nestedDragCurrentPointPx = e.getPoint();
-                            nestedDragStarted = false;
-                            interactionMode = InteractionMode.NESTED_PANEL_DRAG;
-                            return;
-                        }
-                        activeFigurePanel = hitPanel;
-                        interactionMode = InteractionMode.MOVE;
-                        dragOffsetXmm = xMm - hitPanel.xMm;
-                        dragOffsetYmm = yMm - hitPanel.yMm;
-                        return;
-                    }
-
-                    setSelectedFigurePanel(null);
-                    activeFigurePanel = null;
-                    drawStartXmm = xMm;
-                    drawStartYmm = yMm;
-                    drawStartPointPx = e.getPoint();
-                    interactionMode = InteractionMode.DRAW;
-                }
-
-                @Override
-                public void mouseClicked(MouseEvent e) {
-                    FigurePanelItem panel = pressedPanel;
-                    pressedPanel = null;
-                    if (!SwingUtilities.isLeftMouseButton(e) || e.isAltDown() || e.isShiftDown()
-                            || panel == null || panel != selectedFigurePanel) {
-                        lastClickedPanel = null;
-                        return;
-                    }
-                    boolean doubleClick = e.getClickCount() == 2 && panel == lastClickedPanel;
-                    // Only completed clicks count; opening must not leave a stale click behind.
-                    lastClickedPanel = e.getClickCount() == 1 ? panel : null;
-                    if (doubleClick && panelDoubleClickListener != null) {
-                        panelDoubleClickListener.panelDoubleClicked();
-                    }
-                }
-
-                @Override
-                public void mouseReleased(MouseEvent e) {
-                    if (interactionMode == InteractionMode.MARQUEE) {
-                        finishMarqueeSelection(e.getPoint());
-                    } else if (interactionMode == InteractionMode.NESTED_PANEL_DRAG) {
-                        finishNestedPanelDrag(e.getPoint());
-                    }
-                    panAnchorView = null;
-                    panAnchorPointer = null;
-                    activeFigurePanel = null;
-                    drawStartedOnPage = false;
-                    drawStartPointPx = null;
-                    marqueeStartPointPx = null;
-                    marqueeCurrentPointPx = null;
-                    marqueeClickPanel = null;
-                    nestedDragStartPointPx = null;
-                    nestedDragCurrentPointPx = null;
-                    nestedDragStarted = false;
-                    activeGuideOrientation = 0;
-                    activeGuideIndex = -1;
-                    activeSplitHandle = null;
-                    interactionMode = InteractionMode.NONE;
-                    repaint();
-                }
-
-                @Override
-                public void mouseDragged(MouseEvent e) {
-                    reportMousePosition(e.getPoint());
-
-                    if (interactionMode == InteractionMode.PAN) {
-                        if (panAnchorView == null || panAnchorPointer == null) {
-                            return;
-                        }
-
-                        JViewport vp = getViewport();
-                        if (vp == null) {
-                            return;
-                        }
-
-                        int dx = e.getX() - panAnchorPointer.x;
-                        int dy = e.getY() - panAnchorPointer.y;
-                        Point next = new Point(panAnchorView.x - dx, panAnchorView.y - dy);
-                        vp.setViewPosition(clampToViewport(next, vp));
-                        return;
-                    }
-
-                    double xMm = xPixelToMm(e.getX());
-                    double yMm = yPixelToMm(e.getY());
-
-                    if (interactionMode == InteractionMode.MARQUEE) {
-                        marqueeCurrentPointPx = e.getPoint();
-                        repaint();
-                        return;
-                    }
-
-                    if (interactionMode == InteractionMode.NESTED_PANEL_DRAG) {
-                        if (nestedDragStartPointPx == null) {
-                            return;
-                        }
-                        nestedDragCurrentPointPx = e.getPoint();
-                        nestedDragStarted = nestedDragStarted
-                                || nestedDragStartPointPx.distance(nestedDragCurrentPointPx) >= DRAW_CREATE_THRESHOLD_PX;
-                        repaint();
-                        return;
-                    }
-
-                    if (interactionMode == InteractionMode.GUIDE_ADJUST) {
-                        if (activeGuideOrientation > 0 && activeGuideIndex >= 0
-                                && activeGuideIndex < verticalGuidesMm.size()) {
-                            verticalGuidesMm.set(activeGuideIndex, xMm);
-                            notifySelectionChanged();
-                            repaint();
-                        } else if (activeGuideOrientation < 0 && activeGuideIndex >= 0
-                                && activeGuideIndex < horizontalGuidesMm.size()) {
-                            horizontalGuidesMm.set(activeGuideIndex, yMm);
-                            notifySelectionChanged();
-                            repaint();
-                        }
-                        return;
-                    }
-
-                    if (interactionMode == InteractionMode.DRAW && activeFigurePanel != null) {
-                        updateRectFromTwoPoints(activeFigurePanel, drawStartXmm, drawStartYmm, xMm, yMm);
-                        notifySelectionChanged();
-                        repaint();
-                        return;
-                    }
-
-                    if (interactionMode == InteractionMode.DRAW && activeFigurePanel == null) {
-                        if (drawStartPointPx == null) {
-                            return;
-                        }
-
-                        int dx = e.getX() - drawStartPointPx.x;
-                        int dy = e.getY() - drawStartPointPx.y;
-                        if (Math.hypot(dx, dy) < DRAW_CREATE_THRESHOLD_PX) {
-                            return;
-                        }
-
-                        FigurePanelItem panel = new FigurePanelItem(drawStartXmm, drawStartYmm,
-                            MIN_PANEL_SIZE_MM, MIN_PANEL_SIZE_MM, allocatePanelInternalImageId());
-                        if (drawStartedOnPage) {
-                            panel.typeName = FIGUREJ_PANEL_TYPE;
-                        }
-                        figurePanels.add(panel);
-                        activeFigurePanel = panel;
-                        setSelectedFigurePanel(panel);
-                        updateRectFromTwoPoints(activeFigurePanel, drawStartXmm, drawStartYmm, xMm, yMm);
-                        notifySelectionChanged();
-                        repaint();
-                        return;
-                    }
-
-                    if (interactionMode == InteractionMode.MOVE && activeFigurePanel != null) {
-                        double rawXmm = xMm - dragOffsetXmm;
-                        double rawYmm = yMm - dragOffsetYmm;
-                        double snapOffsetMm = e.isShiftDown() ? 0.0 : labelCornerSnapThresholdMm;
-                        SnapPosition snapped = snapPanelPosition(activeFigurePanel, rawXmm, rawYmm, snapOffsetMm);
-                        double deltaXmm = snapped.xMm - activeFigurePanel.xMm;
-                        double deltaYmm = snapped.yMm - activeFigurePanel.yMm;
-                        moveSelectedFigurePanels(deltaXmm, deltaYmm);
-                        notifySelectionChanged();
-                        repaint();
-                        return;
-                    }
-
-                    if (interactionMode == InteractionMode.LABEL_MOVE && activeFigurePanel != null) {
-                        double candidateOffsetXmm = xMm - activeFigurePanel.xMm - dragOffsetXmm;
-                        double candidateOffsetYmm = yMm - activeFigurePanel.yMm - dragOffsetYmm;
-                        SnapPosition snappedLabelOffset = snapLabelOffsetForDrag(
-                            activeFigurePanel,
-                            candidateOffsetXmm,
-                            candidateOffsetYmm,
-                            e.isShiftDown(),
-                            labelCornerSnapThresholdMm);
-                        activeFigurePanel.labelOffsetXmm = snappedLabelOffset.xMm;
-                        activeFigurePanel.labelOffsetYmm = snappedLabelOffset.yMm;
-                        notifySelectionChanged();
-                        repaint();
-                        return;
-                    }
-
-                    if (interactionMode == InteractionMode.SCALEBAR_MOVE && activeFigurePanel != null) {
-                        double candidateXmm = xMm - activeFigurePanel.xMm - dragOffsetXmm;
-                        double candidateYmm = yMm - activeFigurePanel.yMm - dragOffsetYmm;
-                        updateScaleBarOffsetForDrag(activeFigurePanel, candidateXmm, candidateYmm);
-                        notifySelectionChanged();
-                        repaint();
-                        return;
-                    }
-
-                    if (interactionMode == InteractionMode.RESIZE && activeFigurePanel != null) {
-                        double snapOffsetMm = e.isShiftDown() ? labelCornerSnapThresholdMm : 0.0;
-                        SnapPosition snappedCorner = snapResizeCorner(activeFigurePanel, xMm, yMm, snapOffsetMm);
-                        updateRectFromTwoPoints(activeFigurePanel, resizeAnchorXmm, resizeAnchorYmm,
-                                snappedCorner.xMm, snappedCorner.yMm);
-                        relayoutContainerDescendants(activeFigurePanel);
-                        notifySelectionChanged();
-                        repaint();
-                        return;
-                    }
-
-                    if (interactionMode == InteractionMode.SPLIT_ADJUST && activeSplitHandle != null) {
-                        if (activeSplitHandle.orientation == SplitOrientation.VERTICAL) {
-                            adjustContainerSplitBoundary(activeSplitHandle, xMm);
-                        } else {
-                            adjustContainerSplitBoundary(activeSplitHandle, yMm);
-                        }
-                        notifySelectionChanged();
-                        repaint();
-                    }
-                }
-
-                @Override
-                public void mouseWheelMoved(MouseWheelEvent e) {
-                    double factor = e.getPreciseWheelRotation() < 0 ? 1.1 : 1.0 / 1.1;
-                    Point viewportPoint = e.getPoint();
-                    JViewport vp = getViewport();
-                    if (vp != null) {
-                        viewportPoint = SwingUtilities.convertPoint(InfiniteCanvas.this, e.getPoint(), vp);
-                    }
-                    setZoom(zoom * factor, viewportPoint);
-                    reportMousePositionFromViewportPoint(viewportPoint);
-                }
-
-                @Override
-                public void mouseMoved(MouseEvent e) {
-                    reportMousePosition(e.getPoint());
-                    boolean overUpdateLink = figurePanels.isEmpty()
-                            && updateSitesLinkBounds.contains(e.getPoint());
-                    setCursor(overUpdateLink
-                            ? Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
-                            : Cursor.getDefaultCursor());
-                }
-            };
-
-            addMouseListener(adapter);
-            addMouseMotionListener(adapter);
-            addMouseWheelListener(adapter);
-        }
-
-        private void reportMousePosition(Point canvasPoint) {
-            if (mousePositionListener == null || canvasPoint == null) {
-                return;
-            }
-
-            // MouseEvent coordinates for this component are already in canvas/view coordinates.
-            double xMm = xPixelToMm(canvasPoint.x);
-            double yMm = yPixelToMm(canvasPoint.y);
-            mousePositionListener.mousePositionChanged(xMm, yMm);
-        }
-
-        private void reportMousePositionFromViewportPoint(Point viewportPoint) {
-            if (mousePositionListener == null || viewportPoint == null) {
-                return;
-            }
-
-            JViewport vp = getViewport();
-            if (vp == null) {
-                return;
-            }
-
-            Point viewPos = vp.getViewPosition();
-            double xMm = xPixelToMm(viewPos.x + viewportPoint.x);
-            double yMm = yPixelToMm(viewPos.y + viewportPoint.y);
-            mousePositionListener.mousePositionChanged(xMm, yMm);
-        }
-
-        @Override
-        protected void paintComponent(Graphics g) {
-            setBackground(hasPages() ? new Color(226, 226, 226) : Color.WHITE);
-            super.paintComponent(g);
-
-            Graphics2D g2 = (Graphics2D) g.create();
-            g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-
-            Rectangle clip = g2.getClipBounds();
-            drawPageBackgrounds(g2);
-            drawGrid(g2, clip);
-            drawGuides(g2);
-            drawFigurePanels(g2);
-            drawNestedPanelDragPreview(g2);
-            drawSelectionMarquee(g2);
-            drawEmptyCanvasMessage(g2, clip);
-
-            g2.dispose();
-        }
-
-        private void drawEmptyCanvasMessage(Graphics2D g2, Rectangle clip) {
-            if (!figurePanels.isEmpty()) {
-                return;
-            }
-
-            JViewport viewport = getViewport();
-            Rectangle visible = viewport != null ? viewport.getViewRect() : clip;
-            if (visible == null || visible.width <= 0 || visible.height <= 0) {
-                return;
-            }
-
-            String title = "Fig_Space";
-            String subtitle = "The next version of FigureJ";
-            String[] instructions = {
-                    "* Draw figure panels as rectangles",
-                    "* Adujst their sizes and organise them",
-                    "* Assign panels with content providers",
-                    "* Render panels",
-                    "* Export the figure as SVG"
-            };
-            int centerX = visible.x + visible.width / 2;
-            int titleBaseline = visible.y + visible.height / 2 - 36;
-
-            Font originalFont = g2.getFont();
-            Font titleFont = originalFont.deriveFont(Font.BOLD, 26f);
-            Font subtitleFont = originalFont.deriveFont(Font.ITALIC, 17f);
-            Font instructionFont = originalFont.deriveFont(Font.PLAIN, 16f);
-            Font updateSiteFont = originalFont.deriveFont(Font.PLAIN, 14f);
-
-            g2.setColor(new Color(105, 105, 105));
-            g2.setFont(titleFont);
-            FontMetrics titleMetrics = g2.getFontMetrics();
-            if (EMPTY_CANVAS_ROCKET != null) {
-                int messageLeft = centerX - titleMetrics.stringWidth(title) / 2;
-                int rocketX = messageLeft - EMPTY_CANVAS_ROCKET.getWidth() - 50;
-                int rocketY = titleBaseline - titleMetrics.getAscent();
-                g2.drawImage(EMPTY_CANVAS_ROCKET, rocketX, rocketY, null);
-            }
-            g2.drawString(title, centerX - titleMetrics.stringWidth(title) / 2, titleBaseline);
-
-            g2.setFont(subtitleFont);
-            FontMetrics subtitleMetrics = g2.getFontMetrics();
-            int subtitleBaseline = titleBaseline + 28;
-            g2.drawString(subtitle,
-                    centerX - subtitleMetrics.stringWidth(subtitle) / 2,
-                    subtitleBaseline);
-
-            g2.setFont(instructionFont);
-            FontMetrics instructionMetrics = g2.getFontMetrics();
-            int baseline = subtitleBaseline + 38;
-            int lineSpacing = instructionMetrics.getHeight() + 6;
-            for (String instruction : instructions) {
-                g2.drawString(instruction,
-                        centerX - instructionMetrics.stringWidth(instruction) / 2,
-                        baseline);
-                baseline += lineSpacing;
-            }
-
-            refreshUpdateSiteStatuses();
-            if (allRequiredUpdateSitesActive()) {
-                updateSitesLinkBounds.setBounds(0, 0, 0, 0);
-            } else {
-                g2.setFont(updateSiteFont);
-                FontMetrics updateSiteMetrics = g2.getFontMetrics();
-                baseline += 12;
-                String warning = "Warning: Some features require these Fiji update sites:";
-                g2.setColor(new Color(170, 105, 20));
-                g2.drawString(warning,
-                        centerX - updateSiteMetrics.stringWidth(warning) / 2,
-                        baseline);
-
-                int updateSiteLineSpacing = updateSiteMetrics.getHeight() + 2;
-                for (String site : REQUIRED_UPDATE_SITES) {
-                    baseline += updateSiteLineSpacing;
-                    boolean active = Boolean.TRUE.equals(updateSiteStatuses.get(site));
-                    String status = site + (active ? " (active)" : " (missing)");
-                    g2.setColor(active ? new Color(35, 140, 65) : new Color(190, 55, 55));
-                    g2.drawString(status,
-                            centerX - updateSiteMetrics.stringWidth(status) / 2,
-                            baseline);
-                }
-
-                baseline += updateSiteLineSpacing + 5;
-                String updateLink = "Activate missing update sites";
-                int linkWidth = updateSiteMetrics.stringWidth(updateLink);
-                int linkX = centerX - linkWidth / 2;
-                g2.setColor(new Color(35, 95, 180));
-                g2.drawString(updateLink, linkX, baseline);
-                g2.drawLine(linkX, baseline + 2, linkX + linkWidth, baseline + 2);
-                updateSitesLinkBounds.setBounds(
-                        linkX,
-                        baseline - updateSiteMetrics.getAscent(),
-                        linkWidth,
-                        updateSiteMetrics.getHeight() + 3);
-            }
-
-            g2.setFont(originalFont);
-        }
-
-        private static BufferedImage loadEmptyCanvasRocket() {
-            try (InputStream stream = Fig_Space_.class.getResourceAsStream("/imgs/rocket.png")) {
-                return stream == null ? null : ImageIO.read(stream);
-            } catch (Exception ex) {
-                return null;
-            }
-        }
-
-        private static List<String> loadRequiredUpdateSites() {
-            List<String> sites = new ArrayList<>();
-            try (InputStream stream = Fig_Space_.class.getResourceAsStream("/sites_dependencies.txt")) {
-                if (stream == null) {
-                    return sites;
-                }
-                try (BufferedReader reader = new BufferedReader(
-                        new InputStreamReader(stream, StandardCharsets.UTF_8))) {
-                    String line;
-                    while ((line = reader.readLine()) != null) {
-                        String site = line.trim();
-                        if (!site.isEmpty() && !site.startsWith("#")) {
-                            sites.add(site);
-                        }
-                    }
-                }
-            } catch (Exception ex) {
-                sites.clear();
-            }
-            return Collections.unmodifiableList(sites);
-        }
-
-        private void refreshUpdateSiteStatuses() {
-            updateSiteStatuses.clear();
-            for (String site : REQUIRED_UPDATE_SITES) {
-                updateSiteStatuses.put(site, false);
-            }
-
-            try {
-                Object service = getUpdateService();
-                if (service == null) {
-                    return;
-                }
-                Class<?> updateServiceClass = Class.forName("net.imagej.updater.UpdateService");
-                java.lang.reflect.Method getUpdateSite = updateServiceClass.getMethod(
-                        "getUpdateSite", String.class);
-                for (String site : REQUIRED_UPDATE_SITES) {
-                    Object updateSite = getUpdateSite.invoke(service, site);
-                    boolean active = updateSite != null
-                            && Boolean.TRUE.equals(updateSite.getClass().getMethod("isActive").invoke(updateSite));
-                    updateSiteStatuses.put(site, active);
-                }
-            } catch (Exception ex) {
-                // Keep all sites marked missing when Fiji's updater service is unavailable.
-            }
-        }
-
-        private boolean allRequiredUpdateSitesActive() {
-            for (String site : REQUIRED_UPDATE_SITES) {
-                if (!Boolean.TRUE.equals(updateSiteStatuses.get(site))) {
-                    return false;
-                }
-            }
-            return true;
-        }
-
-        private Object getUpdateService() {
-            if (updateService != null) {
-                return updateService;
-            }
-            try {
-                Class<?> legacyServiceClass = Class.forName("net.imagej.legacy.LegacyService");
-                Object legacyService = legacyServiceClass.getMethod("getInstance").invoke(null);
-                if (legacyService == null) {
-                    return null;
-                }
-                Object context = legacyServiceClass.getMethod("getContext").invoke(legacyService);
-                Class<?> updateServiceClass = Class.forName("net.imagej.updater.UpdateService");
-                updateService = context.getClass().getMethod("service", Class.class)
-                        .invoke(context, updateServiceClass);
-            } catch (Exception ex) {
-                updateService = null;
-            }
-            return updateService;
-        }
-
-        private void drawGrid(Graphics2D g2, Rectangle clip) {
-            double ppm = getPixelsPerMm();
-            int spacingMm = chooseGridSpacingMm();
-            int spacingPx = Math.max(2, (int) Math.round(spacingMm * ppm));
-
-            g2.setColor(new Color(244, 244, 244));
-
-            int startX = (clip.x / spacingPx) * spacingPx;
-            int endX = clip.x + clip.width;
-            for (int x = startX; x <= endX; x += spacingPx) {
-                g2.drawLine(x, clip.y, x, clip.y + clip.height);
-            }
-
-            int startY = (clip.y / spacingPx) * spacingPx;
-            int endY = clip.y + clip.height;
-            for (int y = startY; y <= endY; y += spacingPx) {
-                g2.drawLine(clip.x, y, clip.x + clip.width, y);
-            }
-        }
-
-        private int chooseGridSpacingMm() {
-            double ppm = getPixelsPerMm();
-            int[] candidates = { 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000 };
-            for (int mm : candidates) {
-                if (mm * ppm >= 28.0) {
-                    return mm;
-                }
-            }
-            return 1000;
-        }
-
-        private void drawGuides(Graphics2D g2) {
-            JViewport viewport = getViewport();
-            int viewX = viewport != null ? viewport.getViewPosition().x : 0;
-            int viewY = viewport != null ? viewport.getViewPosition().y : 0;
-
-            for (int i = 0; i < verticalGuidesMm.size(); i++) {
-                double xMm = verticalGuidesMm.get(i);
-                int x = mmToXPixel(xMm);
-                boolean selected = isGuideSelected(1, i);
-                drawGuideLine(g2, true, x, selected);
-                drawGuideHandle(g2, x, viewY + GUIDE_HANDLE_OFFSET_PX, selected);
-            }
-
-            for (int i = 0; i < horizontalGuidesMm.size(); i++) {
-                double yMm = horizontalGuidesMm.get(i);
-                int y = mmToYPixel(yMm);
-                boolean selected = isGuideSelected(-1, i);
-                drawGuideLine(g2, false, y, selected);
-                drawGuideHandle(g2, viewX + GUIDE_HANDLE_OFFSET_PX, y, selected);
-            }
-
-            if (draggedGuideOrientation > 0) {
-                g2.setColor(new Color(220, 20, 20));
-                int x = mmToXPixel(draggedGuideMm);
-                g2.drawLine(x, 0, x, getHeight());
-            } else if (draggedGuideOrientation < 0) {
-                g2.setColor(new Color(220, 20, 20));
-                int y = mmToYPixel(draggedGuideMm);
-                g2.drawLine(0, y, getWidth(), y);
-            }
-        }
-
-        private void drawGuideLine(Graphics2D g2, boolean vertical, int pos, boolean selected) {
-            Stroke previousStroke = g2.getStroke();
-            g2.setColor(selected ? new Color(180, 0, 0) : new Color(220, 20, 20));
-            if (selected) {
-                g2.setStroke(new BasicStroke(2f));
-            }
-
-            if (vertical) {
-                g2.drawLine(pos, 0, pos, getHeight());
-            } else {
-                g2.drawLine(0, pos, getWidth(), pos);
-            }
-
-            g2.setStroke(previousStroke);
-        }
-
-        private void drawGuideHandle(Graphics2D g2, int centerX, int centerY, boolean selected) {
-            int h = GUIDE_HANDLE_SIZE_PX / 2;
-            g2.setColor(selected ? new Color(255, 230, 230) : Color.WHITE);
-            g2.fillRect(centerX - h, centerY - h, GUIDE_HANDLE_SIZE_PX, GUIDE_HANDLE_SIZE_PX);
-            g2.setColor(selected ? new Color(180, 0, 0) : new Color(220, 20, 20));
-            g2.drawRect(centerX - h, centerY - h, GUIDE_HANDLE_SIZE_PX, GUIDE_HANDLE_SIZE_PX);
-        }
-
-        private boolean isGuideSelected(int orientation, int index) {
-            return selectedGuideOrientation == orientation && selectedGuideIndex == index;
-        }
-
-        private void drawFigurePanels(Graphics2D g2) {
-            for (FigurePanelItem panel : figurePanels) {
-                if (isPage(panel)) {
-                    drawFigurePanel(g2, panel);
-                }
-            }
-            for (FigurePanelItem panel : figurePanels) {
-                if (!isPage(panel)) {
-                    drawFigurePanel(g2, panel);
-                }
-            }
-        }
-
-        private void drawPageBackgrounds(Graphics2D g2) {
-            g2.setColor(Color.WHITE);
-            for (FigurePanelItem panel : figurePanels) {
-                if (isPage(panel)) {
-                    Rectangle bounds = panelToPixelRect(panel);
-                    g2.fillRect(bounds.x, bounds.y, bounds.width, bounds.height);
-                }
-            }
-        }
-
-        private void drawFigurePanel(Graphics2D g2, FigurePanelItem panel) {
-                Rectangle px = panelToPixelRect(panel);
-                if (!isPage(panel) && panel.imageContent != null) {
-                    g2.drawImage(panel.imageContent, px.x, px.y, px.width, px.height, null);
-                }
-                if (!isPage(panel)) {
-                    drawAspectRatioMismatchHint(g2, panel, px);
-                    drawPanelLabel(g2, panel);
-                    drawPanelScaleBar(g2, panel);
-                }
-                if (!previewMode && interactionMode == InteractionMode.LABEL_MOVE && activeFigurePanel == panel) {
-                    drawLabelStickPoints(g2, panel);
-                }
-                if (!previewMode) {
-                    Stroke previousStroke = g2.getStroke();
-                    boolean multiSelected = selectedFigurePanels.size() > 1
-                            && selectedFigurePanels.contains(panel);
-                    g2.setColor(new Color(0, 102, 255));
-                    if (multiSelected) {
-                        g2.setStroke(new BasicStroke(2f));
-                    }
-                    if (panel == selectedFigurePanel && panel.parentContainer != null) {
-                        g2.setStroke(new BasicStroke(2f));
-                    }
-                    g2.drawRect(px.x, px.y, px.width, px.height);
-                    g2.setStroke(previousStroke);
-
-                    if (hasSvgFragment(panel)) {
-                        drawSvgBadge(g2, px);
-                    }
-
-                    if (isPage(panel)) {
-                        drawPageBadge(g2, panel, px);
-                    }
-
-                    if (panel.linkGroupId > 0) {
-                        drawLinkBadge(g2, panel, px);
-                    }
-
-                    drawPanelActionHandles(g2, panel, px);
-                }
-
-                if (!previewMode && panel == selectedFigurePanel) {
-                    Rectangle labelBounds = getLabelBoundsPx(panel, resolveRenderedLabelFont(panel));
-                    if (labelBounds != null) {
-                        g2.setColor(new Color(230, 110, 25));
-                        g2.drawRect(labelBounds.x - 2, labelBounds.y - 2,
-                                Math.max(1, labelBounds.width + 4), Math.max(1, labelBounds.height + 4));
-                    }
-                    if (interactionMode == InteractionMode.SCALEBAR_MOVE && activeFigurePanel == panel) {
-                        ScaleBarGeometry geometry = computeScaleBarGeometry(panel);
-                        if (geometry != null && geometry.boundsPx != null) {
-                            g2.setColor(new Color(230, 110, 25));
-                            Rectangle b = geometry.boundsPx;
-                            g2.drawRect(b.x - 2, b.y - 2, Math.max(1, b.width + 4), Math.max(1, b.height + 4));
-                        }
-                    }
-                    if (panel.parentContainer != null) {
-                        drawSplitAdjustmentHandles(g2, panel);
-                    } else {
-                        drawHandle(g2, px.x, px.y);
-                        drawHandle(g2, px.x + px.width, px.y);
-                        drawHandle(g2, px.x, px.y + px.height);
-                        drawHandle(g2, px.x + px.width, px.y + px.height);
-                    }
-                }
-        }
-
-        private void drawSelectionMarquee(Graphics2D g2) {
-            Rectangle marquee = getMarqueeRectangle();
-            if (previewMode || interactionMode != InteractionMode.MARQUEE || marquee == null) {
-                return;
-            }
-            g2.setColor(new Color(200, 0, 0, 35));
-            g2.fillRect(marquee.x, marquee.y, marquee.width, marquee.height);
-            Stroke previousStroke = g2.getStroke();
-            g2.setStroke(new BasicStroke(1.5f));
-            g2.setColor(new Color(200, 0, 0));
-            g2.drawRect(marquee.x, marquee.y, marquee.width, marquee.height);
-            g2.setStroke(previousStroke);
-        }
-
-        private void drawNestedPanelDragPreview(Graphics2D g2) {
-            if (interactionMode != InteractionMode.NESTED_PANEL_DRAG || !nestedDragStarted
-                    || activeFigurePanel == null || nestedDragCurrentPointPx == null) {
-                return;
-            }
-            Rectangle sourceBounds = panelToPixelRect(activeFigurePanel);
-            double scale = Math.min(0.65,
-                    Math.min(140.0 / Math.max(1, sourceBounds.width), 100.0 / Math.max(1, sourceBounds.height)));
-            int width = Math.max(1, (int) Math.round(sourceBounds.width * scale));
-            int height = Math.max(1, (int) Math.round(sourceBounds.height * scale));
-            int x = nestedDragCurrentPointPx.x - width / 2;
-            int y = nestedDragCurrentPointPx.y - height / 2;
-
-            if (activeFigurePanel.imageContent != null) {
-                g2.drawImage(activeFigurePanel.imageContent, x, y, width, height, null);
-            } else {
-                g2.setColor(new Color(235, 240, 255));
-                g2.fillRect(x, y, width, height);
-            }
-            Stroke previousStroke = g2.getStroke();
-            g2.setStroke(new BasicStroke(2f));
-            g2.setColor(new Color(0, 102, 255));
-            g2.drawRect(x, y, width, height);
-            g2.setStroke(previousStroke);
-        }
-
-        private void finishNestedPanelDrag(Point releasePoint) {
-            FigurePanelItem source = activeFigurePanel;
-            if (!nestedDragStarted || source == null || source.parentContainer == null || releasePoint == null) {
-                return;
-            }
-            double xMm = xPixelToMm(releasePoint.x);
-            double yMm = yPixelToMm(releasePoint.y);
-            FigurePanelItem dropPanel = findFigurePanelAt(xMm, yMm);
-
-            if (dropPanel == null) {
-                FigurePanelItem copy = new FigurePanelItem(
-                        Math.max(0.0, xMm - source.widthMm / 2.0),
-                        Math.max(0.0, yMm - source.heightMm / 2.0),
-                        source.widthMm,
-                        source.heightMm,
-                        allocatePanelInternalImageId());
-                applyPanelContentState(copy, capturePanelContentState(source), true);
-                copy.labelText = source.labelText;
-                copy.labelOffsetXmm = source.labelOffsetXmm;
-                copy.labelOffsetYmm = source.labelOffsetYmm;
-                copy.labelFontName = source.labelFontName;
-                copy.labelFontStyle = source.labelFontStyle;
-                copy.labelFontSize = source.labelFontSize;
-                copy.labelColorHex = source.labelColorHex;
-                copy.imageContent = duplicateBufferedImage(source.imageContent);
-                figurePanels.add(copy);
-                setSelectedFigurePanel(copy);
-                return;
-            }
-
-            if (dropPanel == source || dropPanel.parentContainer == null || !dropPanel.childPanels.isEmpty()) {
-                return;
-            }
-            PanelContentState sourceState = capturePanelContentState(source);
-            PanelContentState targetState = capturePanelContentState(dropPanel);
-            applyPanelContentState(source, targetState, true);
-            applyPanelContentState(dropPanel, sourceState, true);
-            notifySelectionChanged();
-            repaint();
-            if (nestedPanelDropListener != null) {
-                nestedPanelDropListener.nestedPanelsSwapped(source.internalImageId, dropPanel.internalImageId);
-            }
-        }
-
-        private PanelContentState capturePanelContentState(FigurePanelItem panel) {
-            return new PanelContentState(
-                    panel.typeName,
-                    panel.dataSource,
-                    panel.sourceRectCoords,
-                    panel.imageData == null ? new DataSource() : panel.imageData.clone(),
-                    new LinkedHashMap<>(panel.customProperties),
-                    panel.imageContent,
-                    panel.svgFragment,
-                    panel.renderedImageWidthPx,
-                    panel.renderedImageHeightPx);
-        }
-
-        private void applyPanelContentState(FigurePanelItem panel, PanelContentState state,
-                boolean fitSourceRectToPanel) {
-            if (panel == null || state == null) {
-                return;
-            }
-            panel.typeName = state.typeName;
-            panel.dataSource = state.dataSource;
-            panel.sourceRectCoords = state.sourceRectCoords;
-            panel.sourceRectPanelWidthMm = fitSourceRectToPanel && state.sourceRectCoords != null
-                    ? panel.widthMm : Double.NaN;
-            panel.sourceRectPanelHeightMm = fitSourceRectToPanel && state.sourceRectCoords != null
-                    ? panel.heightMm : Double.NaN;
-            panel.imageData = state.imageData == null ? new DataSource() : state.imageData.clone();
-            panel.customProperties = new LinkedHashMap<>(state.customProperties);
-            panel.imageContent = state.imageContent;
-            panel.svgFragment = state.svgFragment;
-            panel.renderedImageWidthPx = state.renderedImageWidthPx;
-            panel.renderedImageHeightPx = state.renderedImageHeightPx;
-        }
-
-        private Rectangle getMarqueeRectangle() {
-            if (marqueeStartPointPx == null || marqueeCurrentPointPx == null) {
-                return null;
-            }
-            int left = Math.min(marqueeStartPointPx.x, marqueeCurrentPointPx.x);
-            int top = Math.min(marqueeStartPointPx.y, marqueeCurrentPointPx.y);
-            int width = Math.abs(marqueeCurrentPointPx.x - marqueeStartPointPx.x);
-            int height = Math.abs(marqueeCurrentPointPx.y - marqueeStartPointPx.y);
-            return new Rectangle(left, top, width, height);
-        }
-
-        private void finishMarqueeSelection(Point releasePoint) {
-            if (marqueeStartPointPx == null || releasePoint == null) {
-                return;
-            }
-            marqueeCurrentPointPx = releasePoint;
-            Rectangle marquee = getMarqueeRectangle();
-            if (marquee == null) {
-                return;
-            }
-            if (Math.hypot(marquee.width, marquee.height) < DRAW_CREATE_THRESHOLD_PX) {
-                if (!isPage(marqueeClickPanel)) {
-                    toggleFigurePanelSelection(marqueeClickPanel);
-                }
-                return;
-            }
-
-            FigurePanelItem lastAdded = null;
-            for (FigurePanelItem panel : figurePanels) {
-                if (isPage(panel)) {
-                    continue;
-                }
-                Rectangle bounds = panelToPixelRect(panel);
-                boolean touches = marquee.x <= bounds.x + bounds.width
-                        && marquee.x + marquee.width >= bounds.x
-                        && marquee.y <= bounds.y + bounds.height
-                        && marquee.y + marquee.height >= bounds.y;
-                if (touches) {
-                    selectedFigurePanels.add(panel);
-                    lastAdded = panel;
-                }
-            }
-            if (lastAdded != null) {
-                selectedFigurePanel = lastAdded;
-                clearGuideSelectionInternal();
-                if (previewMode) {
-                    setPreviewMode(false);
-                }
-            }
-            notifySelectionChanged();
-            repaint();
-        }
-
-        private boolean hasSvgFragment(FigurePanelItem panel) {
-            return panel != null && panel.svgFragment != null && !panel.svgFragment.trim().isEmpty();
-        }
-
-        private void drawSvgBadge(Graphics2D g2, Rectangle panelBounds) {
-            if (panelBounds == null) {
-                return;
-            }
-
-            Graphics2D badgeG = (Graphics2D) g2.create();
-            String text = "svg";
-            Font badgeFont = new Font("SansSerif", Font.BOLD, 9);
-            badgeG.setFont(badgeFont);
-            FontMetrics fm = badgeG.getFontMetrics();
-
-            int padX = 4;
-            int padY = 2;
-            int badgeW = fm.stringWidth(text) + padX * 2;
-            int badgeH = fm.getAscent() + fm.getDescent() + padY * 2;
-            int x = panelBounds.x + panelBounds.width - badgeW - 4;
-            int y = panelBounds.y + 4;
-
-            badgeG.setColor(new Color(0x00, 0xB9, 0x13));
-            badgeG.fillRoundRect(x, y, badgeW, badgeH, 6, 6);
-            badgeG.setColor(Color.WHITE);
-            int baseline = y + padY + fm.getAscent();
-            badgeG.drawString(text, x + padX, baseline);
-            badgeG.dispose();
-        }
-
-        private void drawPageBadge(Graphics2D g2, FigurePanelItem panel, Rectangle panelBounds) {
-            Rectangle badge = getPageBadgeBounds(panel, panelBounds);
-            String text = getPageBadgeText(panel);
-            Graphics2D badgeG = (Graphics2D) g2.create();
-            Font font = new Font("SansSerif", Font.BOLD, 9);
-            badgeG.setFont(font);
-            badgeG.setColor(new Color(0, 102, 255));
-            badgeG.fillRoundRect(badge.x, badge.y, badge.width, badge.height, 6, 6);
-            badgeG.setColor(Color.WHITE);
-            FontMetrics metrics = badgeG.getFontMetrics();
-            badgeG.drawString(text, badge.x + 4, badge.y + 2 + metrics.getAscent());
-            badgeG.dispose();
-        }
-
-        private void drawLinkBadge(Graphics2D g2, FigurePanelItem panel, Rectangle panelBounds) {
-            Graphics2D badgeG = (Graphics2D) g2.create();
-            String text = Integer.toString(panel.linkGroupId);
-            Font font = new Font("SansSerif", Font.BOLD, 10);
-            badgeG.setFont(font);
-            FontMetrics metrics = badgeG.getFontMetrics();
-            int padX = 4;
-            int padY = 2;
-            int iconWidth = 14;
-            int iconGap = 3;
-            int width = iconWidth + iconGap + metrics.stringWidth(text) + padX * 2;
-            int height = metrics.getAscent() + metrics.getDescent() + padY * 2;
-            int x = panelBounds.x + panelBounds.width - width - 4;
-            int y = panelBounds.y + 4 + (hasSvgFragment(panel) ? height + 3 : 0);
-            badgeG.setColor(new Color(255, 215, 0));
-            badgeG.fillRoundRect(x, y, width, height, 6, 6);
-            badgeG.setColor(Color.BLACK);
-            Stroke previousStroke = badgeG.getStroke();
-            badgeG.setStroke(new BasicStroke(1.4f));
-            Graphics2D iconG = (Graphics2D) badgeG.create();
-            iconG.translate(x + padX + iconWidth / 2.0, y + height / 2.0);
-            iconG.rotate(-Math.PI / 4.0);
-            iconG.drawRoundRect(-7, -4, 9, 6, 5, 5);
-            iconG.drawRoundRect(-2, -2, 9, 6, 5, 5);
-            iconG.dispose();
-            badgeG.setStroke(previousStroke);
-            badgeG.drawString(text, x + padX + iconWidth + iconGap,
-                    y + padY + metrics.getAscent());
-            badgeG.dispose();
-        }
-
-        private String getPageBadgeText(FigurePanelItem page) {
-            String title = page.customProperties.get(PageContentProvider.TITLE_KEY);
-            if (title != null && !title.trim().isEmpty()) {
-                return title.trim();
-            }
-            int number = 0;
-            for (FigurePanelItem panel : figurePanels) {
-                if (isPage(panel)) {
-                    number++;
-                }
-                if (panel == page) {
-                    break;
-                }
-            }
-            return "page_" + Math.max(1, number);
-        }
-
-        private Rectangle getPageBadgeBounds(FigurePanelItem page, Rectangle panelBounds) {
-            Font font = new Font("SansSerif", Font.BOLD, 9);
-            FontMetrics metrics = getFontMetrics(font);
-            String text = getPageBadgeText(page);
-            int width = metrics.stringWidth(text) + 8;
-            int height = metrics.getAscent() + metrics.getDescent() + 4;
-            return new Rectangle(panelBounds.x, panelBounds.y - height, width, height);
-        }
-
-        private boolean isPage(FigurePanelItem panel) {
-            return panel != null && PAGE_ITEM_TYPE.equals(panel.typeName);
-        }
-
-        private boolean hasPages() {
-            for (FigurePanelItem panel : figurePanels) {
-                if (isPage(panel)) {
-                    return true;
-                }
-            }
-            return false;
-        }
-
-        private void drawPanelLabel(Graphics2D g2, FigurePanelItem panel) {
-            if (panel == null || !panel.childPanels.isEmpty()
-                    || panel.labelText == null || panel.labelText.trim().isEmpty()) {
-                return;
-            }
-
-            Font font = resolveRenderedLabelFont(panel);
-            Rectangle labelBounds = getLabelBoundsPx(panel, font);
-            if (labelBounds == null) {
-                return;
-            }
-
-            Graphics2D textG = (Graphics2D) g2.create();
-            textG.setFont(font);
-            textG.setColor(resolveLabelColor(panel));
-            FontMetrics fm = textG.getFontMetrics();
-            int baseline = labelBounds.y + fm.getAscent();
-            textG.drawString(panel.labelText, labelBounds.x, baseline);
-            textG.dispose();
-        }
-
-        private void drawPanelScaleBar(Graphics2D g2, FigurePanelItem panel) {
-            ScaleBarGeometry geometry = computeScaleBarGeometry(panel);
-            if (geometry == null || geometry.boundsPx == null) {
-                return;
-            }
-
-            Graphics2D barG = (Graphics2D) g2.create();
-            barG.setColor(resolveScaleBarColor(panel));
-            Rectangle bounds = geometry.boundsPx;
-            barG.fillRect(bounds.x, bounds.y, Math.max(1, bounds.width), Math.max(1, bounds.height));
-            barG.dispose();
-        }
-
-        private Color resolveScaleBarColor(FigurePanelItem panel) {
-            Color fallback = Toolbar.getForegroundColor();
-            if (fallback == null) {
-                fallback = Color.BLACK;
-            }
-
-            if (panel == null || panel.customProperties == null) {
-                return fallback;
-            }
-
-            String rawHex = panel.customProperties.get(SCALEBAR_COLOR_PROPERTY_KEY);
-            if (rawHex == null || rawHex.trim().isEmpty()) {
-                panel.customProperties.put(SCALEBAR_COLOR_PROPERTY_KEY, toHexColor(fallback));
-                return fallback;
-            }
-
-            try {
-                return Color.decode(rawHex.trim());
-            } catch (NumberFormatException ex) {
-                panel.customProperties.put(SCALEBAR_COLOR_PROPERTY_KEY, toHexColor(fallback));
-                return fallback;
-            }
-        }
-
-        private void drawAspectRatioMismatchHint(Graphics2D g2, FigurePanelItem panel, Rectangle px) {
-            if (!shouldShowAspectRatioMismatchHint(panel, px)) {
-                return;
-            }
-
-            Graphics2D crossG = (Graphics2D) g2.create();
-            Stroke previous = crossG.getStroke();
-            crossG.setColor(new Color(220, 20, 20, 200));
-            crossG.setStroke(new BasicStroke(2f));
-            crossG.drawLine(px.x, px.y, px.x + px.width, px.y + px.height);
-            crossG.drawLine(px.x + px.width, px.y, px.x, px.y + px.height);
-            crossG.setStroke(previous);
-            crossG.dispose();
-        }
-
-        private boolean shouldShowAspectRatioMismatchHint(FigurePanelItem panel, Rectangle px) {
-            if (panel == null || panel.imageContent == null || px == null) {
-                return false;
-            }
-            if (panel.renderedImageWidthPx <= 0 || panel.renderedImageHeightPx <= 0) {
-                return false;
-            }
-
-            double renderedAspect = panel.renderedImageWidthPx / (double) panel.renderedImageHeightPx;
-            double panelAspect = panel.widthMm / Math.max(1e-9, panel.heightMm);
-            double relativeDelta = Math.abs(renderedAspect - panelAspect)
-                    / Math.max(1e-9, Math.max(renderedAspect, panelAspect));
-            return relativeDelta > 0.005;
-        }
-
-        private void drawLabelStickPoints(Graphics2D g2, FigurePanelItem panel) {
-            if (panel == null) {
-                return;
-            }
-
-            double[] labelSizeMm = measureLabelSizeMm(panel);
-            List<SnapPosition> stickPoints = collectPreferredLabelPositions(panel, labelSizeMm[0], labelSizeMm[1]);
-            if (stickPoints.isEmpty()) {
-                return;
-            }
-
-            Graphics2D pointsG = (Graphics2D) g2.create();
-            int radiusPx = 4;
-            for (SnapPosition stick : stickPoints) {
-                int cx = mmToXPixel(panel.xMm + stick.xMm);
-                int cy = mmToYPixel(panel.yMm + stick.yMm);
-                pointsG.setColor(new Color(255, 140, 0, 120));
-                pointsG.fillOval(cx - radiusPx, cy - radiusPx, radiusPx * 2, radiusPx * 2);
-                pointsG.setColor(new Color(255, 140, 0));
-                pointsG.drawOval(cx - radiusPx, cy - radiusPx, radiusPx * 2, radiusPx * 2);
-            }
-            pointsG.dispose();
-        }
-
-        private double[] measureLabelSizeMm(FigurePanelItem panel) {
-            if (panel == null || panel.labelText == null || panel.labelText.trim().isEmpty()) {
-                return new double[] { 0.0, 0.0 };
-            }
-
-            FontMetrics fm = getFontMetrics(resolveRenderedLabelFont(panel));
-            if (fm == null) {
-                return new double[] { 0.0, 0.0 };
-            }
-
-            double pixelsPerMm = Math.max(1e-9, getPixelsPerMm());
-            double widthMm = Math.max(0.0, fm.stringWidth(panel.labelText) / pixelsPerMm);
-            double heightMm = Math.max(0.0, fm.getHeight() / pixelsPerMm);
-            return new double[] { widthMm, heightMm };
-        }
-
-        private Font resolveLabelFont(FigurePanelItem panel) {
-            if (panel != null && panel.labelFontName != null && !panel.labelFontName.trim().isEmpty()) {
-                int safeStyle = panel.labelFontStyle;
-                int safeSize = Math.max(6, panel.labelFontSize);
-                try {
-                    return new Font(panel.labelFontName, safeStyle, safeSize);
-                } catch (Throwable ignored) {
-                    // Fall back to current Text tool font.
-                }
-            }
-            return resolveCurrentTextToolFont();
-        }
-
-        private Font resolveRenderedLabelFont(FigurePanelItem panel) {
-            Font base = resolveLabelFont(panel);
-            float scaledSize = (float) Math.max(1.0, base.getSize2D() * zoom);
-            return base.deriveFont(scaledSize);
-        }
-
-        private Color resolveLabelColor(FigurePanelItem panel) {
-            if (panel != null) {
-                Color stored = parseHexColor(panel.labelColorHex);
-                if (stored != null) {
-                    return stored;
-                }
-            }
-            return Color.BLACK;
-        }
-
-        private Color parseHexColor(String rawHex) {
-            if (rawHex == null || rawHex.trim().isEmpty()) {
-                return null;
-            }
-            String candidate = rawHex.trim();
-            if (!candidate.startsWith("#")) {
-                candidate = "#" + candidate;
-            }
-            try {
-                return Color.decode(candidate);
-            } catch (NumberFormatException ignored) {
-                return null;
-            }
-        }
-
-        private Font resolveCurrentTextToolFont() {
-            try {
-                Class<?> textRoiClass = TextRoi.class;
-                String name = (String) textRoiClass.getMethod("getFont").invoke(null);
-                Number styleValue = (Number) textRoiClass.getMethod("getStyle").invoke(null);
-                Number sizeValue = (Number) textRoiClass.getMethod("getSize").invoke(null);
-                int style = styleValue == null ? Font.PLAIN : styleValue.intValue();
-                int size = Math.max(6, sizeValue == null ? 12 : sizeValue.intValue());
-                if (name == null || name.trim().isEmpty()) {
-                    name = "SansSerif";
-                }
-                return new Font(name, style, size);
-            } catch (Throwable ignored) {
-                return new Font("SansSerif", Font.PLAIN, 12);
-            }
-        }
-
-        private Color resolveCurrentTextToolColor() {
-            try {
-                Color color = ij.gui.Toolbar.getForegroundColor();
-                return color == null ? Color.BLACK : color;
-            } catch (Throwable ignored) {
-                return Color.BLACK;
-            }
-        }
-
-        private void drawSplitAdjustmentHandles(Graphics2D g2, FigurePanelItem panel) {
-            List<SplitHandleHit> splitHandles = getSplitHandlesForSelectedPanel(panel);
-            for (SplitHandleHit handle : splitHandles) {
-                g2.setColor(new Color(255, 255, 255));
-                g2.fillOval(handle.centerXpx - SPLIT_HANDLE_RADIUS_PX,
-                        handle.centerYpx - SPLIT_HANDLE_RADIUS_PX,
-                        SPLIT_HANDLE_RADIUS_PX * 2,
-                        SPLIT_HANDLE_RADIUS_PX * 2);
-                g2.setColor(new Color(230, 110, 25));
-                g2.drawOval(handle.centerXpx - SPLIT_HANDLE_RADIUS_PX,
-                        handle.centerYpx - SPLIT_HANDLE_RADIUS_PX,
-                        SPLIT_HANDLE_RADIUS_PX * 2,
-                        SPLIT_HANDLE_RADIUS_PX * 2);
-            }
-        }
-
-        private void drawHandle(Graphics2D g2, int centerX, int centerY) {
-            int h = HANDLE_SIZE_PX / 2;
-            g2.setColor(Color.WHITE);
-            g2.fillRect(centerX - h, centerY - h, HANDLE_SIZE_PX, HANDLE_SIZE_PX);
-            g2.setColor(new Color(0, 102, 255));
-            g2.drawRect(centerX - h, centerY - h, HANDLE_SIZE_PX, HANDLE_SIZE_PX);
-        }
-
-        private void drawPanelActionHandles(Graphics2D g2, FigurePanelItem panel, Rectangle panelRectPx) {
-            for (PanelActionHandle handle : getPanelActionHandles(panel, panelRectPx)) {
-                if (handle.handleType == PanelActionHandleType.SELECT_PANEL) {
-                    if (isPage(panel)) {
+                svg.append("  </g>\n");
+
+                svg.append("  <g inkscape:groupmode=\"layer\" inkscape:label=\"labels\">\n");
+                for (int i = 0; i < snapshot.figurePanels.size(); i++) {
+                    InfiniteCanvas.FigurePanelState panel = snapshot.figurePanels.get(i);
+                    if (panel == null || isPageState(panel) || panelsWithChildren[i]) {
                         continue;
                     }
-                    g2.setColor(new Color(0, 102, 255));
-                    g2.fillRect(handle.boundsPx.x, handle.boundsPx.y, handle.boundsPx.width, handle.boundsPx.height);
-                    g2.setColor(Color.WHITE);
-                    g2.drawRect(handle.boundsPx.x, handle.boundsPx.y, handle.boundsPx.width, handle.boundsPx.height);
+                    if (panel.labelText == null || panel.labelText.trim().isEmpty()) {
+                        continue;
+                    }
+
+                    double textXmm = panel.xMm + panel.labelOffsetXmm + translateXmm;
+                    double textYmm = panel.yMm + panel.labelOffsetYmm + translateYmm;
+                    String fillColor = (panel.labelColorHex == null || panel.labelColorHex.trim().isEmpty())
+                            ? "#000000"
+                            : panel.labelColorHex.trim();
+                    int fontStyle = panel.labelFontStyle;
+                    String fontWeight = (fontStyle & Font.BOLD) != 0 ? "bold" : "normal";
+                    String fontStyleName = (fontStyle & Font.ITALIC) != 0 ? "italic" : "normal";
+                    String fontName = (panel.labelFontName == null || panel.labelFontName.trim().isEmpty())
+                            ? "SansSerif"
+                            : panel.labelFontName.trim();
+                    int fontSizePt = Math.max(6, panel.labelFontSize);
+                    // Swing renders the stored font size as pixels at zoom 1. Match that
+                    // canvas geometry instead of treating the value as physical points.
+                    double fontSizeUserUnits = fontSizePt / InfiniteCanvas.BASE_PIXELS_PER_MM;
+                    Font exportFont = new Font(fontName, fontStyle, fontSizePt);
+                    FontMetrics exportMetrics = getFontMetrics(exportFont);
+                    double textBaselineYmm = textYmm
+                            + exportMetrics.getAscent() / InfiniteCanvas.BASE_PIXELS_PER_MM;
+                    String textStyle = "font-family:'" + escapeCssText(fontName) + "' !important;"
+                        + "font-size:" + formatCompact(fontSizeUserUnits) + "px !important;"
+                        + "font-style:" + fontStyleName + " !important;"
+                        + "font-weight:" + fontWeight + " !important;"
+                        + "fill:" + escapeCssText(fillColor) + " !important;";
+
+                    svg.append("    <text x=\"").append(formatCompact(textXmm))
+                            .append("\" y=\"").append(formatCompact(textBaselineYmm))
+                        .append("\" style=\"").append(escapeXml(textStyle)).append("\"")
+                            .append(" dominant-baseline=\"alphabetic\">")
+                            .append(escapeXml(panel.labelText))
+                            .append("</text>\n");
                 }
+                svg.append("  </g>\n");
+
+                svg.append("</svg>\n");
+                java.nio.file.Files.write(file.toPath(), svg.toString().getBytes(StandardCharsets.UTF_8));
             }
-        }
 
-        private void updatePreferredSize() {
-            int pxSize = (int) Math.max(2000,
-                    Math.min(Integer.MAX_VALUE / 4, Math.round(WORLD_SIZE_MM * BASE_PIXELS_PER_MM * zoom)));
-            setPreferredSize(new Dimension(pxSize, pxSize));
-        }
+            private boolean isPageState(InfiniteCanvas.FigurePanelState panel) {
+                return panel != null && PAGE_ITEM_TYPE.equals(panel.typeName);
+            }
 
-        private JViewport getViewport() {
-            return (JViewport) SwingUtilities.getAncestorOfClass(JViewport.class, this);
-        }
-
-        private int getOriginXPixel() {
-            return getPreferredSize().width / 2;
-        }
-
-        private int getOriginYPixel() {
-            return getPreferredSize().height / 2;
-        }
-
-        private int mmToXPixel(double mm) {
-            return (int) Math.round(getOriginXPixel() + mm * getPixelsPerMm());
-        }
-
-        private int mmToYPixel(double mm) {
-            return (int) Math.round(getOriginYPixel() + mm * getPixelsPerMm());
-        }
-
-        private double xPixelToMm(int xPixel) {
-            return (xPixel - getOriginXPixel()) / getPixelsPerMm();
-        }
-
-        private double yPixelToMm(int yPixel) {
-            return (yPixel - getOriginYPixel()) / getPixelsPerMm();
-        }
-
-        private Point getCenteredViewPositionForMm(double xMm, double yMm, JViewport viewport) {
-            Dimension extent = viewport.getExtentSize();
-            int x = mmToXPixel(xMm) - extent.width / 2;
-            int y = mmToYPixel(yMm) - extent.height / 2;
-            return clampToViewport(new Point(x, y), viewport);
-        }
-
-        private void fitAllFigurePanelsInViewport(JViewport viewport) {
-            if (viewport == null || figurePanels.isEmpty()) {
-                setZoom(1.0, null);
-                if (viewport != null) {
-                    viewport.setViewPosition(getCenteredViewPositionForMm(0.0, 0.0, viewport));
+            private String positionSvgFragment(String fragment, int panelIndex, double xMm, double yMm, double wMm, double hMm) {
+                if (fragment == null) {
+                    return null;
                 }
-                return;
-            }
 
-            double minXmm = Double.POSITIVE_INFINITY;
-            double minYmm = Double.POSITIVE_INFINITY;
-            double maxXmm = Double.NEGATIVE_INFINITY;
-            double maxYmm = Double.NEGATIVE_INFINITY;
-            for (FigurePanelItem panel : figurePanels) {
-                if (panel == null) {
-                    continue;
+                String svg = fragment.trim();
+                if (svg.isEmpty()) {
+                    return null;
                 }
-                minXmm = Math.min(minXmm, panel.xMm);
-                minYmm = Math.min(minYmm, panel.yMm);
-                maxXmm = Math.max(maxXmm, panel.xMm + panel.widthMm);
-                maxYmm = Math.max(maxYmm, panel.yMm + panel.heightMm);
-            }
 
-            if (!Double.isFinite(minXmm) || !Double.isFinite(minYmm)
-                    || !Double.isFinite(maxXmm) || !Double.isFinite(maxYmm)) {
-                return;
-            }
-
-            Dimension extent = viewport.getExtentSize();
-            int paddingPx = 32;
-            double availableWidthPx = Math.max(1.0, extent.width - 2.0 * paddingPx);
-            double availableHeightPx = Math.max(1.0, extent.height - 2.0 * paddingPx);
-            double boundsWidthMm = Math.max(MIN_PANEL_SIZE_MM, maxXmm - minXmm);
-            double boundsHeightMm = Math.max(MIN_PANEL_SIZE_MM, maxYmm - minYmm);
-            double fitZoom = Math.min(
-                    availableWidthPx / (boundsWidthMm * BASE_PIXELS_PER_MM),
-                    availableHeightPx / (boundsHeightMm * BASE_PIXELS_PER_MM));
-
-            double centerXmm = (minXmm + maxXmm) * 0.5;
-            double centerYmm = (minYmm + maxYmm) * 0.5;
-            setZoom(fitZoom, null);
-            viewport.setViewPosition(getCenteredViewPositionForMm(centerXmm, centerYmm, viewport));
-        }
-
-        private Point clampToViewport(Point target, JViewport viewport) {
-            Dimension extent = viewport.getExtentSize();
-            Dimension content = getPreferredSize();
-            int maxX = Math.max(0, content.width - extent.width);
-            int maxY = Math.max(0, content.height - extent.height);
-            int x = Math.max(0, Math.min(maxX, target.x));
-            int y = Math.max(0, Math.min(maxY, target.y));
-            return new Point(x, y);
-        }
-
-        private Point clampViewPosition(Point target, JViewport viewport) {
-            return clampToViewport(target, viewport);
-        }
-
-        private Rectangle panelToPixelRect(FigurePanelItem panel) {
-            int x1 = mmToXPixel(panel.xMm);
-            int y1 = mmToYPixel(panel.yMm);
-            int x2 = mmToXPixel(panel.xMm + panel.widthMm);
-            int y2 = mmToYPixel(panel.yMm + panel.heightMm);
-
-            int left = Math.min(x1, x2);
-            int top = Math.min(y1, y2);
-            int width = Math.max(1, Math.abs(x2 - x1));
-            int height = Math.max(1, Math.abs(y2 - y1));
-            return new Rectangle(left, top, width, height);
-        }
-
-        private FigurePanelItem findFigurePanelAt(double xMm, double yMm) {
-            for (int i = figurePanels.size() - 1; i >= 0; i--) {
-                FigurePanelItem panel = figurePanels.get(i);
-                if (isPage(panel)) {
-                    continue;
-                }
-                if (xMm >= panel.xMm && xMm <= panel.xMm + panel.widthMm
-                        && yMm >= panel.yMm && yMm <= panel.yMm + panel.heightMm) {
-                    return panel;
-                }
-            }
-            for (int i = figurePanels.size() - 1; i >= 0; i--) {
-                FigurePanelItem panel = figurePanels.get(i);
-                if (isPage(panel)
-                        && xMm >= panel.xMm && xMm <= panel.xMm + panel.widthMm
-                        && yMm >= panel.yMm && yMm <= panel.yMm + panel.heightMm) {
-                    return panel;
-                }
-            }
-            return null;
-        }
-
-        private boolean selectDroppableFigurePanelAtCanvasPoint(Point canvasPoint) {
-            if (canvasPoint == null) {
-                return false;
-            }
-
-            double xMm = xPixelToMm(canvasPoint.x);
-            double yMm = yPixelToMm(canvasPoint.y);
-            FigurePanelItem hitPanel = findFigurePanelAt(xMm, yMm);
-            // Pages are canvas backgrounds, not content drop targets. Returning false
-            // delegates the payload to the canvas-level drop workflow.
-            if (hitPanel == null || isPage(hitPanel) || !hitPanel.childPanels.isEmpty()) {
-                return false;
-            }
-
-            setSelectedFigurePanel(hitPanel);
-            return true;
-        }
-
-        private LabelHit findLabelHit(Point canvasPoint) {
-            if (canvasPoint == null || previewMode) {
-                return null;
-            }
-
-            for (int i = figurePanels.size() - 1; i >= 0; i--) {
-                FigurePanelItem panel = figurePanels.get(i);
-                if (panel == null || !panel.childPanels.isEmpty()) {
-                    continue;
-                }
-                Rectangle labelBounds = getLabelBoundsPx(panel, resolveRenderedLabelFont(panel));
-                if (labelBounds != null && labelBounds.contains(canvasPoint)) {
-                    return new LabelHit(panel);
-                }
-            }
-            return null;
-        }
-
-        private ScaleBarHit findScaleBarHit(Point canvasPoint) {
-            if (canvasPoint == null || previewMode) {
-                return null;
-            }
-
-            for (int i = figurePanels.size() - 1; i >= 0; i--) {
-                FigurePanelItem panel = figurePanels.get(i);
-                ScaleBarGeometry geometry = computeScaleBarGeometry(panel);
-                if (geometry != null && geometry.boundsPx != null && geometry.boundsPx.contains(canvasPoint)) {
-                    return new ScaleBarHit(panel, geometry);
-                }
-            }
-            return null;
-        }
-
-        private Rectangle getLabelBoundsPx(FigurePanelItem panel, Font font) {
-            if (panel == null || !panel.childPanels.isEmpty()
-                    || panel.labelText == null || panel.labelText.trim().isEmpty() || font == null) {
-                return null;
-            }
-
-            FontMetrics fm = getFontMetrics(font);
-            if (fm == null) {
-                return null;
-            }
-
-            int x = mmToXPixel(panel.xMm + panel.labelOffsetXmm);
-            int yTop = mmToYPixel(panel.yMm + panel.labelOffsetYmm);
-            int width = Math.max(1, fm.stringWidth(panel.labelText));
-            int height = Math.max(1, fm.getHeight());
-            return new Rectangle(x, yTop, width, height);
-        }
-
-        private ScaleBarGeometry computeScaleBarGeometry(FigurePanelItem panel) {
-            if (panel == null || !isFigureJPanel(panel) || !panel.childPanels.isEmpty()) {
-                return null;
-            }
-
-            double scaleBarValue = resolveScaleBarValue(panel);
-            if (!Double.isFinite(scaleBarValue) || scaleBarValue <= 0.0) {
-                return null;
-            }
-
-            int renderedWidthPx = resolveRenderedPanelWidthPx(panel);
-            if (renderedWidthPx <= 0) {
-                return null;
-            }
-
-            String unitLabel = resolveScaleBarUnitLabel(panel);
-            double pixelWidth = resolveScaleBarPixelWidth(panel, unitLabel);
-            int barWidthPx = "px".equals(unitLabel)
-                    ? (int) Math.round(scaleBarValue)
-                    : (int) Math.round(scaleBarValue / Math.max(1e-9, pixelWidth));
-            int maxWidthPx = Math.max(1, (int) Math.floor(renderedWidthPx * (2.0 / 3.0)));
-            barWidthPx = Math.max(1, Math.min(maxWidthPx, barWidthPx));
-
-            double barWidthMm = panel.widthMm * (barWidthPx / (double) renderedWidthPx);
-            double marginMm = Math.max(0.0, labelCornerSnapThresholdMm);
-            double barHeightMm = Math.max(0.05, 2.0 * marginMm);
-
-            double baseXmm = Math.max(0.0, panel.widthMm - marginMm - barWidthMm);
-            double baseYmm = Math.max(0.0, panel.heightMm - marginMm - barHeightMm);
-
-                double storedOffsetXmm = parseDoubleSafe(
-                    panel.customProperties.get(SCALEBAR_OFFSET_X_PROPERTY_KEY), 0.0);
-                double storedOffsetYmm = parseDoubleSafe(
-                    panel.customProperties.get(SCALEBAR_OFFSET_Y_PROPERTY_KEY), 0.0);
-
-            double maxXmm = Math.max(0.0, panel.widthMm - barWidthMm);
-            double maxYmm = Math.max(0.0, panel.heightMm - barHeightMm);
-            double xMm = Math.max(0.0, Math.min(maxXmm, baseXmm + storedOffsetXmm));
-            double yMm = Math.max(0.0, Math.min(maxYmm, baseYmm + storedOffsetYmm));
-
-            int xPx1 = mmToXPixel(panel.xMm + xMm);
-            int yPx1 = mmToYPixel(panel.yMm + yMm);
-            int xPx2 = mmToXPixel(panel.xMm + xMm + barWidthMm);
-            int yPx2 = mmToYPixel(panel.yMm + yMm + barHeightMm);
-            Rectangle bounds = new Rectangle(
-                    Math.min(xPx1, xPx2),
-                    Math.min(yPx1, yPx2),
-                    Math.max(1, Math.abs(xPx2 - xPx1)),
-                    Math.max(1, Math.abs(yPx2 - yPx1)));
-
-            return new ScaleBarGeometry(xMm, yMm, barWidthMm, barHeightMm, baseXmm, baseYmm, bounds);
-        }
-
-        private void updateScaleBarOffsetForDrag(FigurePanelItem panel, double candidateXmm, double candidateYmm) {
-            ScaleBarGeometry geometry = computeScaleBarGeometry(panel);
-            if (geometry == null) {
-                return;
-            }
-
-            double maxXmm = Math.max(0.0, panel.widthMm - geometry.widthMm);
-            double maxYmm = Math.max(0.0, panel.heightMm - geometry.heightMm);
-            double xMm = Math.max(0.0, Math.min(maxXmm, candidateXmm));
-            double yMm = Math.max(0.0, Math.min(maxYmm, candidateYmm));
-
-            double offsetXmm = xMm - geometry.baseXmm;
-            double offsetYmm = yMm - geometry.baseYmm;
-            panel.customProperties.put(SCALEBAR_OFFSET_X_PROPERTY_KEY, Double.toString(offsetXmm));
-            panel.customProperties.put(SCALEBAR_OFFSET_Y_PROPERTY_KEY, Double.toString(offsetYmm));
-        }
-
-        private boolean isFigureJPanel(FigurePanelItem panel) {
-            if (panel == null || panel.typeName == null) {
-                return false;
-            }
-            return FIGUREJ_PANEL_TYPE.equalsIgnoreCase(panel.typeName.trim());
-        }
-
-        private String resolveScaleBarUnitLabel(FigurePanelItem panel) {
-            if (panel == null || panel.imageData == null) {
-                return "px";
-            }
-            String unit = panel.imageData.getUnit();
-            if (unit == null || unit.trim().isEmpty()) {
-                return "px";
-            }
-            String normalized = unit.trim();
-            if ("pixel".equalsIgnoreCase(normalized)
-                    || "pixels".equalsIgnoreCase(normalized)
-                    || "px".equalsIgnoreCase(normalized)) {
-                return "px";
-            }
-            return normalized;
-        }
-
-        private double resolveScaleBarPixelWidth(FigurePanelItem panel, String unitLabel) {
-            if (panel == null || panel.imageData == null || "px".equals(unitLabel)) {
-                return 1.0;
-            }
-            double pixelWidth = panel.imageData.getPixelWidth();
-            if (!Double.isFinite(pixelWidth) || pixelWidth <= 0.0) {
-                return 1.0;
-            }
-            return pixelWidth;
-        }
-
-        private int resolveRenderedPanelWidthPx(FigurePanelItem panel) {
-            if (panel == null) {
-                return 0;
-            }
-            if (panel.renderedImageWidthPx > 0) {
-                return panel.renderedImageWidthPx;
-            }
-            if (panel.imageContent != null) {
-                return Math.max(1, panel.imageContent.getWidth());
-            }
-            return 0;
-        }
-
-        private double resolveScaleBarValue(FigurePanelItem panel) {
-            if (panel == null || panel.customProperties == null) {
-                return Double.NaN;
-            }
-            String raw = panel.customProperties.get(SCALEBAR_SIZE_PROPERTY_KEY);
-            if (raw == null || raw.trim().isEmpty()) {
-                return Double.NaN;
-            }
-            return parseDoubleSafe(raw.trim(), Double.NaN);
-        }
-
-        private void clearScaleBarAttachmentOnResize(FigurePanelItem panel,
-                double oldWidthMm,
-                double oldHeightMm,
-                double newWidthMm,
-                double newHeightMm) {
-            if (!isFigureJPanel(panel) || panel.customProperties == null) {
-                return;
-            }
-
-            double eps = 1e-6;
-            boolean resized = Math.abs(oldWidthMm - newWidthMm) > eps || Math.abs(oldHeightMm - newHeightMm) > eps;
-            if (!resized) {
-                return;
-            }
-
-            panel.customProperties.remove(SCALEBAR_SIZE_PROPERTY_KEY);
-            panel.customProperties.remove(SCALEBAR_OFFSET_X_PROPERTY_KEY);
-            panel.customProperties.remove(SCALEBAR_OFFSET_Y_PROPERTY_KEY);
-            panel.customProperties.remove(SCALEBAR_COLOR_PROPERTY_KEY);
-        }
-
-        private double parseDoubleSafe(String raw, double fallback) {
-            if (raw == null || raw.trim().isEmpty()) {
-                return fallback;
-            }
-            try {
-                return Double.parseDouble(raw.trim().replace(',', '.'));
-            } catch (NumberFormatException ex) {
-                return fallback;
-            }
-        }
-
-        private PanelActionHandleHit findPanelActionHandleHit(Point canvasPoint) {
-            if (canvasPoint == null || previewMode) {
-                return null;
-            }
-
-            for (int i = figurePanels.size() - 1; i >= 0; i--) {
-                FigurePanelItem panel = figurePanels.get(i);
-                Rectangle panelRectPx = panelToPixelRect(panel);
-                List<PanelActionHandle> handles = getPanelActionHandles(panel, panelRectPx);
-                for (int h = handles.size() - 1; h >= 0; h--) {
-                    PanelActionHandle handle = handles.get(h);
-                    if (handle.boundsPx.contains(canvasPoint)) {
-                        return new PanelActionHandleHit(panel, handle.handleType);
+                if (svg.startsWith("<?xml")) {
+                    int end = svg.indexOf("?>");
+                    if (end >= 0 && end + 2 < svg.length()) {
+                        svg = svg.substring(end + 2).trim();
                     }
                 }
-            }
-            return null;
-        }
 
-        private List<PanelActionHandle> getPanelActionHandles(FigurePanelItem panel, Rectangle panelRectPx) {
-            List<PanelActionHandle> handles = new ArrayList<>();
-            if (panel == null || panelRectPx == null || previewMode) {
-                return handles;
-            }
+                int svgStart = svg.indexOf("<svg");
+                if (svgStart < 0) {
+                    return null;
+                }
+                if (svgStart > 0) {
+                    svg = svg.substring(svgStart);
+                }
 
-            // Action handles are reserved for top-level panels to avoid overlap with nested layouts.
-            if (panel.parentContainer != null) {
-                return handles;
-            }
+                int openEnd = svg.indexOf('>');
+                if (openEnd < 0) {
+                    return null;
+                }
 
-            handles.add(new PanelActionHandle(
-                    PanelActionHandleType.SELECT_PANEL,
-                    isPage(panel) ? getPageBadgeBounds(panel, panelRectPx) : getSelectPanelHandleBounds(panelRectPx)));
-            return handles;
-        }
+                int closeStart = svg.lastIndexOf("</svg>");
+                if (closeStart < 0 || closeStart <= openEnd) {
+                    return null;
+                }
 
-        private Rectangle getSelectPanelHandleBounds(Rectangle panelRectPx) {
-            return new Rectangle(
-                    panelRectPx.x,
-                    panelRectPx.y - PANEL_ACTION_HANDLE_SIZE_PX,
-                    PANEL_ACTION_HANDLE_SIZE_PX,
-                    PANEL_ACTION_HANDLE_SIZE_PX);
-        }
+                String openTag = svg.substring(0, openEnd + 1);
+                String innerContent = svg.substring(openEnd + 1, closeStart);
+                if (innerContent.trim().isEmpty()) {
+                    return null;
+                }
 
-        private HandleHit findHandleHit(Point canvasPoint) {
-            if (selectedFigurePanel == null || canvasPoint == null) {
-                return null;
-            }
+                double[] viewBoxSize = extractSvgViewBoxSize(openTag);
+                if (viewBoxSize == null || viewBoxSize[0] <= 0.0 || viewBoxSize[1] <= 0.0) {
+                    return null;
+                }
 
-            if (selectedFigurePanel.parentContainer != null) {
-                return null;
-            }
+                String idPrefix = "panel" + panelIndex + "_";
+                String rewrittenContent = prefixSvgIds(innerContent, idPrefix);
 
-            Rectangle px = panelToPixelRect(selectedFigurePanel);
-            if (isOnHandle(canvasPoint, px.x, px.y)) {
-                return new HandleHit(selectedFigurePanel, HandleType.TOP_LEFT);
-            }
-            if (isOnHandle(canvasPoint, px.x + px.width, px.y)) {
-                return new HandleHit(selectedFigurePanel, HandleType.TOP_RIGHT);
-            }
-            if (isOnHandle(canvasPoint, px.x, px.y + px.height)) {
-                return new HandleHit(selectedFigurePanel, HandleType.BOTTOM_LEFT);
-            }
-            if (isOnHandle(canvasPoint, px.x + px.width, px.y + px.height)) {
-                return new HandleHit(selectedFigurePanel, HandleType.BOTTOM_RIGHT);
-            }
-            return null;
-        }
-
-        private SplitHandleHit findSplitHandleHit(Point canvasPoint) {
-            if (canvasPoint == null || selectedFigurePanel == null || selectedFigurePanel.parentContainer == null) {
-                return null;
+                double sx = wMm / viewBoxSize[0];
+                double sy = hMm / viewBoxSize[1];
+                StringBuilder out = new StringBuilder();
+                out.append("    <g transform=\"translate(")
+                        .append(formatCompact(xMm)).append(' ').append(formatCompact(yMm))
+                        .append(") scale(")
+                        .append(formatCompact(sx)).append(' ').append(formatCompact(sy))
+                        .append(")\">\n")
+                        .append(rewrittenContent).append('\n')
+                        .append("    </g>");
+                return out.toString();
             }
 
-            for (SplitHandleHit handle : getSplitHandlesForSelectedPanel(selectedFigurePanel)) {
-                int dx = canvasPoint.x - handle.centerXpx;
-                int dy = canvasPoint.y - handle.centerYpx;
-                int radius = SPLIT_HANDLE_RADIUS_PX + 2;
-                if (dx * dx + dy * dy <= radius * radius) {
-                    return handle;
+            private double[] extractSvgViewBoxSize(String svgOpenTag) {
+                if (svgOpenTag == null) {
+                    return null;
+                }
+                String viewBox = extractSvgAttribute(svgOpenTag, "viewBox");
+                if (viewBox == null || viewBox.trim().isEmpty()) {
+                    return null;
+                }
+                String[] parts = viewBox.trim().split("[ ,]+");
+                if (parts.length != 4) {
+                    return null;
+                }
+                try {
+                    double width = Double.parseDouble(parts[2]);
+                    double height = Double.parseDouble(parts[3]);
+                    return new double[] { width, height };
+                } catch (NumberFormatException ex) {
+                    return null;
                 }
             }
 
-            return null;
-        }
+            private String extractSvgAttribute(String svgOpenTag, String attributeName) {
+                if (svgOpenTag == null || attributeName == null || attributeName.trim().isEmpty()) {
+                    return null;
+                }
+                String patternDouble = attributeName + "=\"";
+                int idx = svgOpenTag.indexOf(patternDouble);
+                if (idx >= 0) {
+                    int start = idx + patternDouble.length();
+                    int end = svgOpenTag.indexOf('"', start);
+                    if (end > start) {
+                        return svgOpenTag.substring(start, end);
+                    }
+                }
 
-        private List<SplitHandleHit> getSplitHandlesForSelectedPanel(FigurePanelItem selectedPanel) {
-            List<SplitHandleHit> handles = new ArrayList<>();
-            if (selectedPanel == null || selectedPanel.parentContainer == null) {
-                return handles;
-            }
-
-            handles.addAll(getSplitHandlesForChildPanel(selectedPanel, selectedPanel));
-
-            FigurePanelItem parentPanel = selectedPanel.parentContainer;
-            if (parentPanel.parentContainer != null) {
-                handles.addAll(getSplitHandlesForChildPanel(parentPanel, selectedPanel));
-            }
-
-            return handles;
-        }
-
-        private List<SplitHandleHit> getSplitHandlesForChildPanel(FigurePanelItem childPanel,
-                FigurePanelItem selectedTargetPanel) {
-            List<SplitHandleHit> handles = new ArrayList<>();
-            if (childPanel == null || childPanel.parentContainer == null) {
-                return handles;
-            }
-
-            FigurePanelItem container = childPanel.parentContainer;
-            SplitOrientation orientation = container.splitOrientation;
-            if (orientation == null || container.childPanels.size() < 2) {
-                return handles;
-            }
-
-            int index = container.childPanels.indexOf(childPanel);
-            if (index < 0) {
-                return handles;
-            }
-
-            if (index > 0) {
-                handles.add(createSplitHandle(container, selectedTargetPanel, index - 1, orientation));
-            }
-            if (index < container.childPanels.size() - 1) {
-                handles.add(createSplitHandle(container, selectedTargetPanel, index, orientation));
-            }
-
-            return handles;
-        }
-
-        private SplitHandleHit createSplitHandle(FigurePanelItem container,
-                FigurePanelItem targetChildPanel,
-                int boundaryIndex,
-                SplitOrientation orientation) {
-            FigurePanelItem leftOrTop = container.childPanels.get(boundaryIndex);
-            double boundaryCenterMm;
-            int centerX;
-            int centerY;
-
-            if (orientation == SplitOrientation.VERTICAL) {
-                boundaryCenterMm = leftOrTop.xMm + leftOrTop.widthMm + container.splitGapMm * 0.5;
-                centerX = mmToXPixel(boundaryCenterMm);
-                centerY = mmToYPixel(container.yMm + container.heightMm * 0.5);
-            } else {
-                boundaryCenterMm = leftOrTop.yMm + leftOrTop.heightMm + container.splitGapMm * 0.5;
-                centerX = mmToXPixel(container.xMm + container.widthMm * 0.5);
-                centerY = mmToYPixel(boundaryCenterMm);
-            }
-
-            return new SplitHandleHit(container, targetChildPanel, boundaryIndex, orientation, centerX, centerY);
-        }
-
-        private void adjustContainerSplitBoundary(SplitHandleHit splitHandle, double targetAxisMm) {
-            if (splitHandle == null || splitHandle.containerPanel == null) {
-                return;
-            }
-
-            FigurePanelItem container = splitHandle.containerPanel;
-            int boundaryIndex = splitHandle.boundaryIndex;
-            if (boundaryIndex < 0 || boundaryIndex >= container.childPanels.size() - 1) {
-                return;
-            }
-
-            FigurePanelItem beforePanel = container.childPanels.get(boundaryIndex);
-            FigurePanelItem afterPanel = container.childPanels.get(boundaryIndex + 1);
-            double gapMm = Math.max(0.0, container.splitGapMm);
-
-            if (splitHandle.orientation == SplitOrientation.VERTICAL) {
-                double beforeOldWidth = beforePanel.widthMm;
-                double beforeOldHeight = beforePanel.heightMm;
-                double afterOldWidth = afterPanel.widthMm;
-                double afterOldHeight = afterPanel.heightMm;
-                double pairStartMm = beforePanel.xMm;
-                double pairEndMm = afterPanel.xMm + afterPanel.widthMm;
-                double minBoundaryMm = pairStartMm + MIN_PANEL_SIZE_MM + gapMm * 0.5;
-                double maxBoundaryMm = pairEndMm - MIN_PANEL_SIZE_MM - gapMm * 0.5;
-                double boundaryMm = Math.max(minBoundaryMm, Math.min(maxBoundaryMm, targetAxisMm));
-
-                beforePanel.xMm = pairStartMm;
-                beforePanel.widthMm = (boundaryMm - gapMm * 0.5) - pairStartMm;
-                beforePanel.yMm = container.yMm;
-                beforePanel.heightMm = container.heightMm;
-
-                afterPanel.xMm = boundaryMm + gapMm * 0.5;
-                afterPanel.widthMm = pairEndMm - afterPanel.xMm;
-                afterPanel.yMm = container.yMm;
-                afterPanel.heightMm = container.heightMm;
-                clearScaleBarAttachmentOnResize(beforePanel,
-                    beforeOldWidth,
-                    beforeOldHeight,
-                    beforePanel.widthMm,
-                    beforePanel.heightMm);
-                clearScaleBarAttachmentOnResize(afterPanel,
-                    afterOldWidth,
-                    afterOldHeight,
-                    afterPanel.widthMm,
-                    afterPanel.heightMm);
-            } else {
-                double beforeOldWidth = beforePanel.widthMm;
-                double beforeOldHeight = beforePanel.heightMm;
-                double afterOldWidth = afterPanel.widthMm;
-                double afterOldHeight = afterPanel.heightMm;
-                double pairStartMm = beforePanel.yMm;
-                double pairEndMm = afterPanel.yMm + afterPanel.heightMm;
-                double minBoundaryMm = pairStartMm + MIN_PANEL_SIZE_MM + gapMm * 0.5;
-                double maxBoundaryMm = pairEndMm - MIN_PANEL_SIZE_MM - gapMm * 0.5;
-                double boundaryMm = Math.max(minBoundaryMm, Math.min(maxBoundaryMm, targetAxisMm));
-
-                beforePanel.yMm = pairStartMm;
-                beforePanel.heightMm = (boundaryMm - gapMm * 0.5) - pairStartMm;
-                beforePanel.xMm = container.xMm;
-                beforePanel.widthMm = container.widthMm;
-
-                afterPanel.yMm = boundaryMm + gapMm * 0.5;
-                afterPanel.heightMm = pairEndMm - afterPanel.yMm;
-                afterPanel.xMm = container.xMm;
-                afterPanel.widthMm = container.widthMm;
-                clearScaleBarAttachmentOnResize(beforePanel,
-                    beforeOldWidth,
-                    beforeOldHeight,
-                    beforePanel.widthMm,
-                    beforePanel.heightMm);
-                clearScaleBarAttachmentOnResize(afterPanel,
-                    afterOldWidth,
-                    afterOldHeight,
-                    afterPanel.widthMm,
-                    afterPanel.heightMm);
-            }
-
-            relayoutNestedChildrenRecursively(beforePanel);
-            relayoutNestedChildrenRecursively(afterPanel);
-        }
-
-        private GuideHandleHit findGuideHandleHit(Point canvasPoint) {
-            if (canvasPoint == null) {
+                String patternSingle = attributeName + "='";
+                idx = svgOpenTag.indexOf(patternSingle);
+                if (idx >= 0) {
+                    int start = idx + patternSingle.length();
+                    int end = svgOpenTag.indexOf('\'', start);
+                    if (end > start) {
+                        return svgOpenTag.substring(start, end);
+                    }
+                }
                 return null;
             }
 
-            JViewport viewport = getViewport();
-            int viewX = viewport != null ? viewport.getViewPosition().x : 0;
-            int viewY = viewport != null ? viewport.getViewPosition().y : 0;
-            int half = GUIDE_HANDLE_SIZE_PX / 2;
+            private String prefixSvgIds(String raw, String prefix) {
+                if (raw == null || raw.isEmpty() || prefix == null || prefix.isEmpty()) {
+                    return raw;
+                }
 
-            for (int i = verticalGuidesMm.size() - 1; i >= 0; i--) {
-                int x = mmToXPixel(verticalGuidesMm.get(i));
-                int y = viewY + GUIDE_HANDLE_OFFSET_PX;
-                if (canvasPoint.x >= x - half && canvasPoint.x <= x + half
-                        && canvasPoint.y >= y - half && canvasPoint.y <= y + half) {
-                    return new GuideHandleHit(1, i);
+                java.util.regex.Pattern idPattern = java.util.regex.Pattern.compile("id\\s*=\\s*\"([^\"]+)\"");
+                java.util.regex.Matcher matcher = idPattern.matcher(raw);
+                java.util.LinkedHashSet<String> ids = new java.util.LinkedHashSet<>();
+                while (matcher.find()) {
+                    String id = matcher.group(1);
+                    if (id != null && !id.trim().isEmpty()) {
+                        ids.add(id);
+                    }
+                }
+
+                String rewritten = raw;
+                for (String id : ids) {
+                    String prefixed = prefix + id;
+                    rewritten = rewritten.replace("id=\"" + id + "\"", "id=\"" + prefixed + "\"");
+                    rewritten = rewritten.replace("id='" + id + "'", "id='" + prefixed + "'");
+                    rewritten = rewritten.replace("url(#" + id + ")", "url(#" + prefixed + ")");
+                    rewritten = rewritten.replace("\"#" + id + "\"", "\"#" + prefixed + "\"");
+                    rewritten = rewritten.replace("'#" + id + "'", "'#" + prefixed + "'");
+                }
+
+                return rewritten;
+            }
+
+            private String escapeXml(String text) {
+                if (text == null) {
+                    return "";
+                }
+                return text
+                        .replace("&", "&amp;")
+                        .replace("<", "&lt;")
+                        .replace(">", "&gt;")
+                        .replace("\"", "&quot;")
+                        .replace("'", "&apos;");
+            }
+
+            private String escapeCssText(String text) {
+                if (text == null) {
+                    return "";
+                }
+                return text.replace("\\", "\\\\").replace("'", "\\'");
+            }
+
+            private String buildSvgScaleBarId(int panelId, double value, String unit) {
+                String valueText = formatCompact(value);
+                String safeValue = valueText.replace('.', '_').replace('-', '_');
+                String safeUnit = sanitizeSvgIdToken(unit);
+                return "scalebar_" + panelId + "_" + safeValue + "_" + safeUnit;
+            }
+
+            private String resolveSnapshotScaleBarColorHex(InfiniteCanvas.FigurePanelState panel) {
+                String fallback = toHexColor(Toolbar.getForegroundColor());
+                if (panel == null || panel.customProperties == null) {
+                    return fallback;
+                }
+                String rawHex = panel.customProperties.get(SCALEBAR_COLOR_PROPERTY_KEY);
+                return normalizeHex(rawHex, fallback);
+            }
+
+            private String sanitizeSvgIdToken(String raw) {
+                if (raw == null || raw.trim().isEmpty()) {
+                    return "unit";
+                }
+                String trimmed = raw.trim();
+                StringBuilder out = new StringBuilder(trimmed.length());
+                for (int i = 0; i < trimmed.length(); i++) {
+                    char c = trimmed.charAt(i);
+                    if ((c >= 'a' && c <= 'z')
+                            || (c >= 'A' && c <= 'Z')
+                            || (c >= '0' && c <= '9')
+                            || c == '_' || c == '-') {
+                        out.append(c);
+                    } else {
+                        out.append('_');
+                    }
+                }
+                return out.length() == 0 ? "unit" : out.toString();
+            }
+
+            private void openFromXml() {
+                JFileChooser chooser = new JFileChooser();
+                chooser.setDialogTitle("Open Fig_Space XML");
+                chooser.setFileFilter(new FileNameExtensionFilter("Fig_Space XML (*.xml)", "xml"));
+
+                if (chooser.showOpenDialog(this) != JFileChooser.APPROVE_OPTION) {
+                    return;
+                }
+
+                File file = chooser.getSelectedFile();
+
+                try {
+                    DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
+                    DocumentBuilder builder = factory.newDocumentBuilder();
+                    Document document = builder.parse(file);
+                    document.getDocumentElement().normalize();
+
+                    Element root = document.getDocumentElement();
+                    if (root == null || !"fig_space".equals(root.getTagName())) {
+                        throw new IllegalArgumentException("Invalid root element.");
+                    }
+
+                    Element figureElement = firstChildElement(root, "figure");
+                    if (figureElement != null) {
+                        this.figureDpiField.setText(formatCompact(parsePositiveOrDefault(
+                                figureElement.getAttribute("dpi"), DEFAULT_FIGURE_DPI)));
+                        this.figureNudgeField.setText(formatCompact(parsePositiveOrDefault(
+                                figureElement.getAttribute("nudgeMm"), DEFAULT_NUDGE_MM)));
+                    }
+
+                    List<Double> vertical = new ArrayList<>();
+                    List<Double> horizontal = new ArrayList<>();
+                    Element guidesElement = firstChildElement(root, "guides");
+                    if (guidesElement != null) {
+                        NodeList guideNodes = guidesElement.getElementsByTagName("guide");
+                        for (int i = 0; i < guideNodes.getLength(); i++) {
+                            Node node = guideNodes.item(i);
+                            if (!(node instanceof Element)) {
+                                continue;
+                            }
+                            Element guide = (Element) node;
+                            double valueMm = parsePositiveOrDefault(guide.getAttribute("valueMm"), 0.0);
+                            String orientation = guide.getAttribute("orientation");
+                            if ("vertical".equalsIgnoreCase(orientation)) {
+                                vertical.add(valueMm);
+                            } else if ("horizontal".equalsIgnoreCase(orientation)) {
+                                horizontal.add(valueMm);
+                            }
+                        }
+                    }
+
+                    List<InfiniteCanvas.FigurePanelState> panels = new ArrayList<>();
+                    Element panelsElement = firstChildElement(root, "figure_panels");
+                    if (panelsElement != null) {
+                        NodeList panelNodes = panelsElement.getElementsByTagName("panel");
+                        for (int i = 0; i < panelNodes.getLength(); i++) {
+                            Node node = panelNodes.item(i);
+                            if (!(node instanceof Element)) {
+                                continue;
+                            }
+                            Element panel = (Element) node;
+                            double xMm = parseDouble(panel.getAttribute("xMm"), 0.0);
+                            double yMm = parseDouble(panel.getAttribute("yMm"), 0.0);
+                            double widthMm = parsePositiveOrDefault(panel.getAttribute("widthMm"), 1.0);
+                            double heightMm = parsePositiveOrDefault(panel.getAttribute("heightMm"), 1.0);
+                            int internalImageId = (int) Math.round(parseDouble(panel.getAttribute("imageId"), 0.0));
+                            int linkGroupId = Math.max(0,
+                                    (int) Math.round(parseDouble(panel.getAttribute("linkGroup"), 0.0)));
+                            String typeName = panel.getAttribute("type");
+                            if (typeName != null && typeName.trim().isEmpty()) {
+                                typeName = null;
+                            }
+                            String dataSource = panel.getAttribute("dataSource");
+                            if (dataSource != null && dataSource.trim().isEmpty()) {
+                                dataSource = null;
+                            }
+                            String sourceRectCoords = panel.getAttribute("sourceRectCoords");
+                            if (sourceRectCoords != null && sourceRectCoords.trim().isEmpty()) {
+                                sourceRectCoords = null;
+                            }
+                            double sourceRectPanelWidthMm = parseDouble(panel.getAttribute("sourceRectPanelWidthMm"),
+                                Double.NaN);
+                            double sourceRectPanelHeightMm = parseDouble(panel.getAttribute("sourceRectPanelHeightMm"),
+                                Double.NaN);
+                            int parentPanelIndex = (int) Math.round(parseDouble(panel.getAttribute("parentIndex"), -1.0));
+                            SplitOrientation splitOrientation = null;
+                            String splitOrientationValue = panel.getAttribute("splitOrientation");
+                            if (splitOrientationValue != null && !splitOrientationValue.trim().isEmpty()) {
+                                try {
+                                    splitOrientation = SplitOrientation.valueOf(splitOrientationValue.trim());
+                                } catch (IllegalArgumentException ignored) {
+                                    splitOrientation = null;
+                                }
+                            }
+                            double splitGapMm = parsePositiveOrDefault(panel.getAttribute("splitGapMm"), 1.0);
+                            Map<String, String> customProperties = new LinkedHashMap<>();
+                            Element customPropertiesElement = firstChildElement(panel, "custom_properties");
+                            if (customPropertiesElement != null) {
+                                NodeList propertyNodes = customPropertiesElement.getElementsByTagName("property");
+                                for (int p = 0; p < propertyNodes.getLength(); p++) {
+                                    Node propertyNode = propertyNodes.item(p);
+                                    if (!(propertyNode instanceof Element)) {
+                                        continue;
+                                    }
+                                    Element propertyElement = (Element) propertyNode;
+                                    String key = propertyElement.getAttribute("key");
+                                    String value = propertyElement.getAttribute("value");
+                                    if (key == null || key.trim().isEmpty()) {
+                                        continue;
+                                    }
+                                    customProperties.put(key, value == null ? "" : value);
+                                }
+                            }
+                            BufferedImage imageContent = decodeImageFromBase64(panel.getAttribute("imageBase64"));
+                            DataSource imageData = readDataSourceElement(panel);
+                            if (imageData == null) {
+                                imageData = new DataSource();
+                            }
+                            if (dataSource != null && !dataSource.trim().isEmpty()) {
+                                assignDataSourcePath(imageData, dataSource);
+                            }
+                            if (sourceRectCoords != null) {
+                                double[][] coords = parseSourceRectCoords(sourceRectCoords);
+                                if (coords != null) {
+                                    imageData.setCoords(coords[0], coords[1]);
+                                }
+                            }
+                            String labelText = panel.getAttribute("labelText");
+                            if (labelText != null && labelText.trim().isEmpty()) {
+                                labelText = null;
+                            }
+                            double labelOffsetXmm = parseDouble(panel.getAttribute("labelOffsetXmm"), 0.0);
+                            double labelOffsetYmm = parseDouble(panel.getAttribute("labelOffsetYmm"), 0.0);
+                            String labelFontName = panel.getAttribute("labelFontName");
+                            if (labelFontName != null && labelFontName.trim().isEmpty()) {
+                                labelFontName = null;
+                            }
+                            int labelFontStyle = (int) Math.round(parseDouble(panel.getAttribute("labelFontStyle"), Font.PLAIN));
+                            int labelFontSize = (int) Math.round(parseDouble(panel.getAttribute("labelFontSize"), 12.0));
+                            String labelColorHex = panel.getAttribute("labelColorHex");
+                            if (labelColorHex != null && labelColorHex.trim().isEmpty()) {
+                                labelColorHex = null;
+                            }
+                            String svgFragment = readOptionalChildText(panel, "svgFragment");
+                            if (svgFragment != null && svgFragment.trim().isEmpty()) {
+                                svgFragment = null;
+                            }
+                            int renderedImageWidthPx = (int) Math.round(parseDouble(panel.getAttribute("renderedImageWidthPx"), -1.0));
+                            int renderedImageHeightPx = (int) Math.round(parseDouble(panel.getAttribute("renderedImageHeightPx"), -1.0));
+                            panels.add(new InfiniteCanvas.FigurePanelState(xMm, yMm, widthMm, heightMm,
+                                internalImageId,
+                                    typeName,
+                                    dataSource,
+                                    sourceRectCoords,
+                                sourceRectPanelWidthMm,
+                                sourceRectPanelHeightMm,
+                                    imageData,
+                                    customProperties,
+                                    imageContent,
+                                    labelText,
+                                    labelOffsetXmm,
+                                    labelOffsetYmm,
+                                    labelFontName,
+                                    labelFontStyle,
+                                    labelFontSize,
+                                    labelColorHex,
+                                    svgFragment,
+                                    renderedImageWidthPx,
+                                    renderedImageHeightPx,
+                                    linkGroupId,
+                                    parentPanelIndex,
+                                    splitOrientation,
+                                    splitGapMm));
+                        }
+                    }
+
+                    Element viewElement = firstChildElement(root, "view");
+                    double zoomValue = canvas.getZoom();
+                    int viewX = 0;
+                    int viewY = 0;
+                    if (viewElement != null) {
+                        zoomValue = parsePositiveOrDefault(viewElement.getAttribute("zoom"), canvas.getZoom());
+                        viewX = (int) Math.round(parseDouble(viewElement.getAttribute("viewX"), 0.0));
+                        viewY = (int) Math.round(parseDouble(viewElement.getAttribute("viewY"), 0.0));
+                    }
+
+                    canvas.applyStateSnapshot(new InfiniteCanvas.CanvasStateSnapshot(zoomValue, vertical, horizontal, panels));
+
+                    JViewport viewport = scrollPane.getViewport();
+                    viewport.setViewPosition(canvas.clampViewPosition(new Point(viewX, viewY), viewport));
+                } catch (Exception ex) {
+                    JOptionPane.showMessageDialog(this,
+                            "Failed to open XML:\n" + ex.getMessage(),
+                            "Open Failed",
+                            JOptionPane.ERROR_MESSAGE);
                 }
             }
 
-            for (int i = horizontalGuidesMm.size() - 1; i >= 0; i--) {
-                int x = viewX + GUIDE_HANDLE_OFFSET_PX;
-                int y = mmToYPixel(horizontalGuidesMm.get(i));
-                if (canvasPoint.x >= x - half && canvasPoint.x <= x + half
-                        && canvasPoint.y >= y - half && canvasPoint.y <= y + half) {
-                    return new GuideHandleHit(-1, i);
+            private Element firstChildElement(Element root, String tagName) {
+                NodeList nodes = root.getElementsByTagName(tagName);
+                if (nodes.getLength() == 0) {
+                    return null;
+                }
+                Node node = nodes.item(0);
+                return node instanceof Element ? (Element) node : null;
+            }
+
+            private String readOptionalChildText(Element parent, String tagName) {
+                Element child = firstChildElement(parent, tagName);
+                if (child == null) {
+                    return null;
+                }
+                String text = child.getTextContent();
+                return text == null ? null : text;
+            }
+
+            private double parseDouble(String raw, double fallback) {
+                if (raw == null || raw.trim().isEmpty()) {
+                    return fallback;
+                }
+                try {
+                    return Double.parseDouble(raw.trim().replace(',', '.'));
+                } catch (NumberFormatException ex) {
+                    return fallback;
                 }
             }
 
-            return null;
-        }
-
-        private boolean isOnHandle(Point p, int hx, int hy) {
-            int half = HANDLE_SIZE_PX;
-            return p.x >= hx - half && p.x <= hx + half && p.y >= hy - half && p.y <= hy + half;
-        }
-
-        private void initializeResizeAnchor(FigurePanelItem panel, HandleType handleType) {
-            double x1 = panel.xMm;
-            double y1 = panel.yMm;
-            double x2 = panel.xMm + panel.widthMm;
-            double y2 = panel.yMm + panel.heightMm;
-
-            switch (handleType) {
-            case TOP_LEFT:
-                resizeAnchorXmm = x2;
-                resizeAnchorYmm = y2;
-                break;
-            case TOP_RIGHT:
-                resizeAnchorXmm = x1;
-                resizeAnchorYmm = y2;
-                break;
-            case BOTTOM_LEFT:
-                resizeAnchorXmm = x2;
-                resizeAnchorYmm = y1;
-                break;
-            case BOTTOM_RIGHT:
-                resizeAnchorXmm = x1;
-                resizeAnchorYmm = y1;
-                break;
-            default:
-                resizeAnchorXmm = x1;
-                resizeAnchorYmm = y1;
-                break;
-            }
-        }
-
-        private void updateRectFromTwoPoints(FigurePanelItem panel, double x1, double y1, double x2, double y2) {
-            double oldLeft = panel.xMm;
-            double oldTop = panel.yMm;
-            double oldWidth = panel.widthMm;
-            double oldHeight = panel.heightMm;
-            double oldRight = oldLeft + oldWidth;
-            double oldBottom = oldTop + oldHeight;
-
-            double left = Math.min(x1, x2);
-            double top = Math.min(y1, y2);
-            double width = Math.max(MIN_PANEL_SIZE_MM, Math.abs(x2 - x1));
-            double height = Math.max(MIN_PANEL_SIZE_MM, Math.abs(y2 - y1));
-            double right = left + width;
-            double bottom = top + height;
-
-            panel.xMm = left;
-            panel.yMm = top;
-            panel.widthMm = width;
-            panel.heightMm = height;
-
-            preserveLabelOffsetOnResize(panel,
-                    oldLeft,
-                    oldTop,
-                    oldRight,
-                    oldBottom,
-                    left,
-                    top,
-                    right,
-                    bottom,
-                    oldWidth,
-                    oldHeight,
-                    width,
-                    height);
-                clearScaleBarAttachmentOnResize(panel, oldWidth, oldHeight, width, height);
-        }
-
-        private void preserveLabelOffsetOnResize(FigurePanelItem panel,
-                double oldLeftMm,
-                double oldTopMm,
-                double oldRightMm,
-                double oldBottomMm,
-                double newLeftMm,
-                double newTopMm,
-                double newRightMm,
-                double newBottomMm,
-                double oldWidthMm,
-                double oldHeightMm,
-                double newWidthMm,
-                double newHeightMm) {
-            if (panel == null || panel.labelText == null || panel.labelText.trim().isEmpty()) {
-                return;
-            }
-
-            double[] labelSize = measureLabelSizeMm(panel);
-            double labelWidthMm = Math.max(0.0, labelSize[0]);
-            double labelHeightMm = Math.max(0.0, labelSize[1]);
-
-            double oldMaxX = Math.max(0.0, oldWidthMm - labelWidthMm);
-            double oldMaxY = Math.max(0.0, oldHeightMm - labelHeightMm);
-            double oldOffsetX = Math.max(0.0, Math.min(oldMaxX, panel.labelOffsetXmm));
-            double oldOffsetY = Math.max(0.0, Math.min(oldMaxY, panel.labelOffsetYmm));
-
-            double rightDistanceMm = Math.max(0.0, oldWidthMm - (oldOffsetX + labelWidthMm));
-            double bottomDistanceMm = Math.max(0.0, oldHeightMm - (oldOffsetY + labelHeightMm));
-
-            boolean anchorRight = rightDistanceMm < oldOffsetX;
-            boolean anchorBottom = bottomDistanceMm < oldOffsetY;
-
-            double epsilon = 1e-9;
-            boolean leftChanged = Math.abs(newLeftMm - oldLeftMm) > epsilon;
-            boolean topChanged = Math.abs(newTopMm - oldTopMm) > epsilon;
-            boolean rightChanged = Math.abs(newRightMm - oldRightMm) > epsilon;
-            boolean bottomChanged = Math.abs(newBottomMm - oldBottomMm) > epsilon;
-
-            double newMaxX = Math.max(0.0, newWidthMm - labelWidthMm);
-            double newMaxY = Math.max(0.0, newHeightMm - labelHeightMm);
-
-            double newOffsetX = oldOffsetX;
-            if (anchorRight && rightChanged) {
-                newOffsetX = newWidthMm - labelWidthMm - rightDistanceMm;
-            } else if (!anchorRight && leftChanged) {
-                newOffsetX = oldOffsetX;
-            }
-
-            double newOffsetY = oldOffsetY;
-            if (anchorBottom && bottomChanged) {
-                newOffsetY = newHeightMm - labelHeightMm - bottomDistanceMm;
-            } else if (!anchorBottom && topChanged) {
-                newOffsetY = oldOffsetY;
-            }
-
-            panel.labelOffsetXmm = Math.max(0.0, Math.min(newMaxX, newOffsetX));
-            panel.labelOffsetYmm = Math.max(0.0, Math.min(newMaxY, newOffsetY));
-        }
-
-        private boolean splitSelectedFigurePanel(int count, SplitOrientation orientation) {
-            if (selectedFigurePanel == null || count < 2 || orientation == null) {
-                return false;
-            }
-
-            FigurePanelItem container = selectedFigurePanel;
-            double axisLengthMm = orientation == SplitOrientation.VERTICAL ? container.widthMm : container.heightMm;
-            double requiredMinimumMm = count * MIN_PANEL_SIZE_MM + (count - 1) * CHILD_SPLIT_GAP_MM;
-            if (axisLengthMm < requiredMinimumMm) {
-                return false;
-            }
-
-            removeAllChildrenFromContainer(container);
-            container.splitOrientation = orientation;
-            container.splitGapMm = CHILD_SPLIT_GAP_MM;
-            container.imageContent = null;
-            clearPanelLabel(container);
-
-            int containerIndex = figurePanels.indexOf(container);
-            if (containerIndex < 0) {
-                return false;
-            }
-
-            for (int i = 0; i < count; i++) {
-                FigurePanelItem child = new FigurePanelItem(container.xMm, container.yMm,
-                        MIN_PANEL_SIZE_MM, MIN_PANEL_SIZE_MM, allocatePanelInternalImageId());
-                child.typeName = container.typeName;
-                child.dataSource = container.dataSource;
-                child.imageData = container.imageData == null ? new DataSource() : container.imageData.clone();
-                child.customProperties = new LinkedHashMap<>(container.customProperties);
-                child.labelText = container.labelText;
-                child.labelOffsetXmm = container.labelOffsetXmm;
-                child.labelOffsetYmm = container.labelOffsetYmm;
-                child.labelFontName = container.labelFontName;
-                child.labelFontStyle = container.labelFontStyle;
-                child.labelFontSize = container.labelFontSize;
-                child.labelColorHex = container.labelColorHex;
-                child.parentContainer = container;
-                container.childPanels.add(child);
-                figurePanels.add(containerIndex + 1 + i, child);
-            }
-
-            relayoutContainerChildrenEqual(container);
-            setSelectedFigurePanel(container.childPanels.isEmpty() ? container : container.childPanels.get(0));
-            notifySelectionChanged();
-            repaint();
-            return true;
-        }
-
-        private void removeAllChildrenFromContainer(FigurePanelItem container) {
-            if (container == null) {
-                return;
-            }
-
-            if (container.childPanels.isEmpty()) {
-                container.splitOrientation = null;
-                return;
-            }
-
-            List<FigurePanelItem> children = new ArrayList<>(container.childPanels);
-            for (FigurePanelItem child : children) {
-                removePanelRecursively(child);
-            }
-            container.childPanels.clear();
-            container.splitOrientation = null;
-        }
-
-        private void removePanelRecursively(FigurePanelItem panel) {
-            if (panel == null) {
-                return;
-            }
-
-            List<FigurePanelItem> children = new ArrayList<>(panel.childPanels);
-            for (FigurePanelItem child : children) {
-                removePanelRecursively(child);
-            }
-            panel.childPanels.clear();
-
-            if (panel.parentContainer != null) {
-                panel.parentContainer.childPanels.remove(panel);
-                panel.parentContainer = null;
-            }
-
-            figurePanels.remove(panel);
-            selectedFigurePanels.remove(panel);
-            if (selectedFigurePanel == panel) {
-                selectedFigurePanel = null;
-                for (FigurePanelItem remaining : selectedFigurePanels) {
-                    selectedFigurePanel = remaining;
+            private String encodeImageToBase64(BufferedImage image) {
+                try {
+                    ByteArrayOutputStream out = new ByteArrayOutputStream();
+                    ImageIO.write(image, "png", out);
+                    return Base64.getEncoder().encodeToString(out.toByteArray());
+                } catch (Exception ex) {
+                    return "";
                 }
             }
-        }
 
-        private void relayoutContainerChildrenEqual(FigurePanelItem container) {
-            if (container == null || container.childPanels.isEmpty() || container.splitOrientation == null) {
-                return;
+            private BufferedImage decodeImageFromBase64(String base64) {
+                if (base64 == null || base64.trim().isEmpty()) {
+                    return null;
+                }
+                try {
+                    byte[] bytes = Base64.getDecoder().decode(base64.getBytes(StandardCharsets.UTF_8));
+                    return ImageIO.read(new ByteArrayInputStream(bytes));
+                } catch (Exception ex) {
+                    return null;
+                }
             }
 
-            int count = container.childPanels.size();
-            double gapMm = Math.max(0.0, container.splitGapMm);
-            double axisLengthMm = container.splitOrientation == SplitOrientation.VERTICAL
-                    ? container.widthMm
-                    : container.heightMm;
-            double usableMm = axisLengthMm - (count - 1) * gapMm;
+            private double parsePositiveOrDefault(String raw, double fallback) {
+                if (raw == null || raw.trim().isEmpty()) {
+                    return fallback;
+                }
 
-            if (usableMm < count * MIN_PANEL_SIZE_MM) {
-                return;
+                try {
+                    double value = Double.parseDouble(raw.trim().replace(',', '.'));
+                    return value > 0.0 ? value : fallback;
+                } catch (NumberFormatException ex) {
+                    return fallback;
+                }
             }
 
-            double eachMm = usableMm / count;
-            double cursorMm = container.splitOrientation == SplitOrientation.VERTICAL ? container.xMm : container.yMm;
-            for (FigurePanelItem child : container.childPanels) {
-                double oldWidth = child.widthMm;
-                double oldHeight = child.heightMm;
-                if (container.splitOrientation == SplitOrientation.VERTICAL) {
-                    child.xMm = cursorMm;
-                    child.yMm = container.yMm;
-                    child.widthMm = eachMm;
-                    child.heightMm = container.heightMm;
+            private void writeDataSourceElement(Document document, Element panelElement, DataSource dataSource) {
+                if (document == null || panelElement == null || dataSource == null) {
+                    return;
+                }
+
+                Element element = document.createElement("datasource");
+                element.setAttribute("fileDirectory", safe(dataSource.getFileDirectory()));
+                element.setAttribute("fileName", safe(dataSource.getFileName()));
+                element.setAttribute("externalSource", safe(dataSource.getExternalSource()));
+                element.setAttribute("dimensions", serializeIntArray(dataSource.getDimensions()));
+                element.setAttribute("selectedSerie", Integer.toString(dataSource.getSelectedSerie()));
+                element.setAttribute("channel", Integer.toString(dataSource.getChannel()));
+                element.setAttribute("slice", Integer.toString(dataSource.getSlice()));
+                element.setAttribute("frame", Integer.toString(dataSource.getFrame()));
+                element.setAttribute("actChs", safe(dataSource.getActChs()));
+                element.setAttribute("compositeDisplayMode", Integer.toString(dataSource.getCompositeDisplayMode()));
+                element.setAttribute("pixelWidth", Double.toString(dataSource.getPixelWidth()));
+                element.setAttribute("unit", safe(dataSource.getUnit()));
+                element.setAttribute("angle", Double.toString(dataSource.getAngle()));
+                element.setAttribute("scaleFactor", Double.toString(dataSource.getScaleFactor()));
+                double[] range = dataSource.getDisplayRange();
+                element.setAttribute("displayMin", Double.toString(range[0]));
+                element.setAttribute("displayMax", Double.toString(range[1]));
+                element.setAttribute("label", safe(dataSource.getLabel()));
+                element.setAttribute("scalebarInfo", safe(dataSource.getScalebarInfo()));
+                element.setAttribute("fov", safe(dataSource.getFov()));
+
+                Element sourceX = document.createElement("sourceX");
+                sourceX.setTextContent(serializeDoubleArray(dataSource.getSourceX()));
+                element.appendChild(sourceX);
+
+                Element sourceY = document.createElement("sourceY");
+                sourceY.setTextContent(serializeDoubleArray(dataSource.getSourceY()));
+                element.appendChild(sourceY);
+
+                Element notes = document.createElement("notes");
+                notes.setTextContent(safe(dataSource.getNotes()));
+                element.appendChild(notes);
+
+                Element macro = document.createElement("macro");
+                macro.setTextContent(safe(dataSource.getMacro()));
+                element.appendChild(macro);
+
+                String[] channelLuts = dataSource.getChannelLuts();
+                double[] channelMins = dataSource.getChannelDisplayMins();
+                double[] channelMaxs = dataSource.getChannelDisplayMaxs();
+                if (channelLuts != null) {
+                    for (int i = 0; i < channelLuts.length; i++) {
+                        Element channelDisplay = document.createElement("channelDisplay");
+                        channelDisplay.setAttribute("index", Integer.toString(i));
+                        channelDisplay.setAttribute("lut", safe(channelLuts[i]));
+                        if (channelMins != null && i < channelMins.length) {
+                            channelDisplay.setAttribute("min", Double.toString(channelMins[i]));
+                        }
+                        if (channelMaxs != null && i < channelMaxs.length) {
+                            channelDisplay.setAttribute("max", Double.toString(channelMaxs[i]));
+                        }
+                        element.appendChild(channelDisplay);
+                    }
+                }
+
+                panelElement.appendChild(element);
+            }
+
+            private DataSource readDataSourceElement(Element panelElement) {
+                if (panelElement == null) {
+                    return null;
+                }
+                Element element = firstChildElement(panelElement, "datasource");
+                if (element == null) {
+                    return null;
+                }
+
+                DataSource dataSource = new DataSource();
+                dataSource.setFileDirectory(element.getAttribute("fileDirectory"));
+                dataSource.setFileName(element.getAttribute("fileName"));
+                dataSource.setExternalSource(element.getAttribute("externalSource"));
+                dataSource.setDimensions(parseIntArray(element.getAttribute("dimensions")));
+                dataSource.setSelectedSerie((int) Math.round(parseDouble(element.getAttribute("selectedSerie"), 0.0)));
+                dataSource.setChannel((int) Math.round(parseDouble(element.getAttribute("channel"), 1.0)));
+                dataSource.setSlice((int) Math.round(parseDouble(element.getAttribute("slice"), 1.0)));
+                dataSource.setFrame((int) Math.round(parseDouble(element.getAttribute("frame"), 1.0)));
+                String activeChannelMask = element.getAttribute("actChs");
+                dataSource.setActChs(activeChannelMask);
+                dataSource.setActiveChannels(parseActiveChannelMask(activeChannelMask));
+                dataSource.setPixelCalibration(
+                        parseDouble(element.getAttribute("pixelWidth"), 1.0),
+                        element.getAttribute("unit"));
+                dataSource.setAngle(parseDouble(element.getAttribute("angle"), 0.0));
+                dataSource.setScaleFactor(parseDouble(element.getAttribute("scaleFactor"), 1.0));
+                dataSource.setDisplayRange(
+                        parseDouble(element.getAttribute("displayMin"), -1.0),
+                        parseDouble(element.getAttribute("displayMax"), -1.0));
+                dataSource.setLabel(element.getAttribute("label"));
+                dataSource.setFov(element.getAttribute("fov"));
+
+                NodeList channelDisplays = element.getElementsByTagName("channelDisplay");
+                if (channelDisplays.getLength() > 0) {
+                    int count = channelDisplays.getLength();
+                    String[] luts = new String[count];
+                    double[] mins = new double[count];
+                    double[] maxs = new double[count];
+                    Arrays.fill(mins, Double.NaN);
+                    Arrays.fill(maxs, Double.NaN);
+                    for (int i = 0; i < count; i++) {
+                        Element channelDisplay = (Element) channelDisplays.item(i);
+                        int index = (int) Math.round(parseDouble(channelDisplay.getAttribute("index"), i));
+                        if (index >= 0 && index < count) {
+                            luts[index] = channelDisplay.getAttribute("lut");
+                            mins[index] = parseDouble(channelDisplay.getAttribute("min"), Double.NaN);
+                            maxs[index] = parseDouble(channelDisplay.getAttribute("max"), Double.NaN);
+                        }
+                    }
+                    int mode = (int) Math.round(parseDouble(element.getAttribute("compositeDisplayMode"), -1.0));
+                    dataSource.setCompositeDisplayState(mode, luts, mins, maxs);
+                }
+
+                String scalebarInfo = element.getAttribute("scalebarInfo");
+                if (scalebarInfo != null && !scalebarInfo.trim().isEmpty()) {
+                    dataSource.setScalebarLength(1.0);
+                }
+
+                Element sourceX = firstChildElement(element, "sourceX");
+                Element sourceY = firstChildElement(element, "sourceY");
+                double[] x = sourceX == null ? null : parseDoubleArray(sourceX.getTextContent());
+                double[] y = sourceY == null ? null : parseDoubleArray(sourceY.getTextContent());
+                if (x != null && y != null && x.length == y.length) {
+                    dataSource.setCoords(x, y);
+                }
+
+                Element notes = firstChildElement(element, "notes");
+                if (notes != null) {
+                    dataSource.setNotes(notes.getTextContent());
+                }
+                Element macro = firstChildElement(element, "macro");
+                if (macro != null) {
+                    dataSource.setMacro(macro.getTextContent());
+                }
+
+                return dataSource;
+            }
+
+            private String serializeDoubleArray(double[] values) {
+                if (values == null || values.length == 0) {
+                    return "";
+                }
+                StringBuilder sb = new StringBuilder();
+                for (int i = 0; i < values.length; i++) {
+                    if (i > 0) {
+                        sb.append(',');
+                    }
+                    sb.append(values[i]);
+                }
+                return sb.toString();
+            }
+
+            private String serializeIntArray(int[] values) {
+                if (values == null || values.length == 0) {
+                    return "";
+                }
+                StringBuilder sb = new StringBuilder();
+                for (int i = 0; i < values.length; i++) {
+                    if (i > 0) {
+                        sb.append(',');
+                    }
+                    sb.append(values[i]);
+                }
+                return sb.toString();
+            }
+
+            private int[] parseIntArray(String raw) {
+                if (raw == null || raw.trim().isEmpty()) {
+                    return null;
+                }
+                String[] tokens = raw.split(",");
+                int[] values = new int[tokens.length];
+                try {
+                    for (int i = 0; i < tokens.length; i++) {
+                        values[i] = Integer.parseInt(tokens[i].trim());
+                    }
+                    return values;
+                } catch (NumberFormatException ex) {
+                    return null;
+                }
+            }
+
+            private boolean[] parseActiveChannelMask(String raw) {
+                if (raw == null || raw.trim().isEmpty()) {
+                    return null;
+                }
+                String mask = raw.trim();
+                boolean[] active = new boolean[mask.length()];
+                for (int i = 0; i < mask.length(); i++) {
+                    active[i] = mask.charAt(i) == '1';
+                }
+                return active;
+            }
+
+            private double[] parseDoubleArray(String raw) {
+                if (raw == null || raw.trim().isEmpty()) {
+                    return null;
+                }
+                String[] parts = raw.split(",");
+                double[] values = new double[parts.length];
+                for (int i = 0; i < parts.length; i++) {
+                    values[i] = parseDouble(parts[i], Double.NaN);
+                    if (Double.isNaN(values[i])) {
+                        return null;
+                    }
+                }
+                return values;
+            }
+
+            private double[][] parseSourceRectCoords(String raw) {
+                if (raw == null || raw.trim().isEmpty()) {
+                    return null;
+                }
+                String[] points = raw.trim().split(";");
+                if (points.length != 4) {
+                    return null;
+                }
+                double[] xVals = new double[4];
+                double[] yVals = new double[4];
+                for (int i = 0; i < points.length; i++) {
+                    String[] xy = points[i].trim().split(",");
+                    if (xy.length != 2) {
+                        return null;
+                    }
+                    xVals[i] = parseDouble(xy[0], Double.NaN);
+                    yVals[i] = parseDouble(xy[1], Double.NaN);
+                    if (Double.isNaN(xVals[i]) || Double.isNaN(yVals[i])) {
+                        return null;
+                    }
+                }
+                return new double[][] { xVals, yVals };
+            }
+
+            private void assignDataSourcePath(DataSource dataSource, String path) {
+                if (dataSource == null || path == null || path.trim().isEmpty()) {
+                    return;
+                }
+                String trimmed = path.trim();
+                int unix = trimmed.lastIndexOf('/');
+                int windows = trimmed.lastIndexOf('\\');
+                int split = Math.max(unix, windows);
+                if (split < 0) {
+                    dataSource.setFileDirectory("");
+                    dataSource.setFileName(trimmed);
+                    return;
+                }
+                dataSource.setFileDirectory(trimmed.substring(0, split + 1));
+                dataSource.setFileName(trimmed.substring(split + 1));
+            }
+
+            private String safe(String value) {
+                return value == null ? "" : value;
+            }
+
+            private String formatMm(double value) {
+                DecimalFormatSymbols symbols = DecimalFormatSymbols.getInstance(Locale.US);
+                DecimalFormat fmt = new DecimalFormat("0.00", symbols);
+                return fmt.format(value);
+            }
+
+            private String formatCompact(double value) {
+                DecimalFormatSymbols symbols = DecimalFormatSymbols.getInstance(Locale.US);
+                DecimalFormat fmt = new DecimalFormat("0.###", symbols);
+                return fmt.format(value);
+            }
+
+            private String toHexColor(Color color) {
+                if (color == null) {
+                    return "#000000";
+                }
+                return String.format(Locale.US, "#%02X%02X%02X", color.getRed(), color.getGreen(), color.getBlue());
+            }
+
+            private JTextField createEditableField(String initialValue) {
+                JTextField field = new JTextField(initialValue);
+                field.setMaximumSize(new Dimension(Integer.MAX_VALUE, 28));
+                return field;
+            }
+
+            private JTextField createReadOnlyField() {
+                JTextField field = new JTextField();
+                field.setMaximumSize(new Dimension(Integer.MAX_VALUE, 28));
+                field.setEditable(false);
+                return field;
+            }
+
+            private JPanel createLabeledFieldRow(String labelText, JTextField field) {
+                JPanel row = new JPanel(new GridLayout(1, 2, 6, 0));
+                row.setOpaque(false);
+                row.setMaximumSize(new Dimension(Integer.MAX_VALUE, 28));
+                row.add(new JLabel(labelText));
+                row.add(field);
+                return row;
+            }
+
+            private JPanel createLabeledComboRow(String labelText, JComboBox<String> comboBox) {
+                JPanel row = new JPanel(new GridLayout(1, 2, 6, 0));
+                row.setOpaque(false);
+                row.setMaximumSize(new Dimension(Integer.MAX_VALUE, 28));
+                row.add(new JLabel(labelText));
+                row.add(comboBox);
+                return row;
+            }
+
+            private JPanel createLabeledButtonRow(String labelText, JButton button) {
+                JPanel row = new JPanel(new GridLayout(1, 2, 6, 0));
+                row.setOpaque(false);
+                row.setMaximumSize(new Dimension(Integer.MAX_VALUE, 28));
+                row.add(new JLabel(labelText));
+                row.add(button);
+                return row;
+            }
+
+            private JPanel createLabeledTextAreaRow(String labelText, JTextArea textArea, JButton editButton) {
+                JPanel row = new JPanel(new BorderLayout(0, 4));
+                row.setOpaque(false);
+                row.setMaximumSize(new Dimension(Integer.MAX_VALUE, 184));
+                row.add(new JLabel(labelText), BorderLayout.NORTH);
+                JScrollPane scrollPane = new JScrollPane(textArea);
+                scrollPane.setPreferredSize(new Dimension(200, 120));
+                row.add(scrollPane, BorderLayout.CENTER);
+                if (editButton != null) {
+                    row.add(editButton, BorderLayout.SOUTH);
+                }
+                return row;
+            }
+
+            private JPanel createLabeledFileRow(String labelText, JTextField field, JButton browseButton) {
+                JPanel row = new JPanel(new BorderLayout(0, 4));
+                row.setOpaque(false);
+                row.setMaximumSize(new Dimension(Integer.MAX_VALUE, 56));
+                row.add(new JLabel(labelText), BorderLayout.NORTH);
+
+                JPanel pickerRow = new JPanel(new BorderLayout(6, 0));
+                pickerRow.setOpaque(false);
+                pickerRow.add(field, BorderLayout.CENTER);
+                pickerRow.add(browseButton, BorderLayout.EAST);
+
+                row.add(pickerRow, BorderLayout.CENTER);
+                return row;
+            }
+
+            private JPanel createLabeledSliderRow(String labelText, JSlider slider, JLabel valueLabel) {
+                JPanel row = new JPanel(new BorderLayout(0, 4));
+                row.setOpaque(false);
+                row.setMaximumSize(new Dimension(Integer.MAX_VALUE, 52));
+                row.add(new JLabel(labelText), BorderLayout.NORTH);
+
+                JPanel sliderRow = new JPanel(new BorderLayout(6, 0));
+                sliderRow.setOpaque(false);
+                sliderRow.add(slider, BorderLayout.CENTER);
+                sliderRow.add(valueLabel, BorderLayout.EAST);
+
+                row.add(sliderRow, BorderLayout.CENTER);
+                return row;
+            }
+
+            private JPanel createLabeledSliderOnlyRow(JLabel label, JSlider slider) {
+                JPanel row = new JPanel(new BorderLayout(0, 4));
+                row.setOpaque(false);
+                row.setMaximumSize(new Dimension(Integer.MAX_VALUE, 52));
+                row.add(label, BorderLayout.NORTH);
+
+                row.add(slider, BorderLayout.CENTER);
+                return row;
+            }
+
+            private void addScaleBarSizeEditor(FigurePanelSnapshot snapshot, String key, String value) {
+                ScaleBarControlModel model = buildScaleBarControlModel(snapshot, value);
+                JLabel label = new JLabel();
+                JSlider slider = new JSlider(0, model.stepValues.size() - 1, model.selectedIndex);
+                slider.setSnapToTicks(false);
+                slider.setPaintTicks(false);
+                slider.setPaintLabels(false);
+
+                final String propertyKey = key;
+                Runnable updateLabel = () -> {
+                    int idx = Math.max(0, Math.min(model.stepValues.size() - 1, slider.getValue()));
+                    double selected = model.stepValues.get(idx);
+                    if (selected <= 0.0) {
+                        label.setText("scalebar (0 " + model.unitLabel + ")");
+                    } else {
+                        label.setText("scalebar (" + formatCompact(selected) + " " + model.unitLabel + ")");
+                    }
+                };
+                Runnable applySliderSelection = () -> {
+                    int idx = Math.max(0, Math.min(model.stepValues.size() - 1, slider.getValue()));
+                    double selected = model.stepValues.get(idx);
+                    updateLabel.run();
+                    showScaleBarStatus(selected, model.unitLabel);
+                    if (!slider.getValueIsAdjusting()) {
+                        boolean wasVisible = false;
+                        InfiniteCanvas.FigurePanelItem selectedPanel = this.canvas.selectedFigurePanel;
+                        if (selectedPanel != null && selectedPanel.customProperties != null) {
+                            String previous = selectedPanel.customProperties.get(SCALEBAR_SIZE_PROPERTY_KEY);
+                            double previousValue = parseDouble(previous, Double.NaN);
+                            wasVisible = Double.isFinite(previousValue) && previousValue > 0.0;
+                        }
+
+                        String storedValue = selected <= 0.0 ? "" : formatCompact(selected);
+                        canvas.setSelectedFigurePanelCustomProperty(propertyKey, storedValue);
+
+                        if (selected <= 0.0) {
+                            if (selectedPanel != null && selectedPanel.customProperties != null) {
+                                selectedPanel.customProperties.remove(SCALEBAR_COLOR_PROPERTY_KEY);
+                            }
+                        } else {
+                            boolean hasStoredColor = selectedPanel != null
+                                    && selectedPanel.customProperties != null
+                                    && selectedPanel.customProperties.get(SCALEBAR_COLOR_PROPERTY_KEY) != null
+                                    && !selectedPanel.customProperties.get(SCALEBAR_COLOR_PROPERTY_KEY).trim().isEmpty();
+                            if (!wasVisible || !hasStoredColor) {
+                                String foregroundHex = toHexColor(Toolbar.getForegroundColor());
+                                canvas.setSelectedFigurePanelCustomProperty(SCALEBAR_COLOR_PROPERTY_KEY, foregroundHex);
+                            }
+                        }
+                    }
+                    canvas.repaint();
+                };
+
+                updateLabel.run();
+                slider.addChangeListener(e -> applySliderSelection.run());
+
+                this.providerPropertyEditors.put(key, slider);
+                this.providerPropertiesPanel.add(createLabeledSliderOnlyRow(label, slider));
+                this.providerPropertiesPanel.add(Box.createVerticalStrut(4));
+            }
+
+            private ScaleBarControlModel buildScaleBarControlModel(FigurePanelSnapshot snapshot, String rawValue) {
+                InfiniteCanvas.FigurePanelItem panel = this.canvas.selectedFigurePanel;
+                String unit = "px";
+                double pixelWidth = 1.0;
+                int renderedWidthPx = 1;
+
+                if (panel != null && panel.imageData != null) {
+                    String sourceUnit = panel.imageData.getUnit();
+                    if (sourceUnit != null && !sourceUnit.trim().isEmpty()
+                            && !"pixel".equalsIgnoreCase(sourceUnit.trim())
+                            && !"pixels".equalsIgnoreCase(sourceUnit.trim())
+                            && !"px".equalsIgnoreCase(sourceUnit.trim())) {
+                        unit = sourceUnit.trim();
+                        pixelWidth = panel.imageData.getPixelWidth();
+                        if (!Double.isFinite(pixelWidth) || pixelWidth <= 0.0) {
+                            pixelWidth = 1.0;
+                        }
+                    }
+                }
+
+                if (panel != null) {
+                    if (panel.renderedImageWidthPx > 0) {
+                        renderedWidthPx = panel.renderedImageWidthPx;
+                    } else if (panel.imageContent != null) {
+                        renderedWidthPx = Math.max(1, panel.imageContent.getWidth());
+                    } else {
+                        double dpi = parsePositiveOrDefault(this.figureDpiField.getText(), DEFAULT_FIGURE_DPI);
+                        renderedWidthPx = Math.max(1, (int) Math.round(panel.widthMm / 25.4 * dpi));
+                    }
+                }
+
+                int maxWidthPx = Math.max(1, (int) Math.floor(renderedWidthPx * (2.0 / 3.0)));
+                double maxValue = Math.max(1e-6, "px".equals(unit) ? maxWidthPx : maxWidthPx * pixelWidth);
+                List<Double> steps = buildScaleBarStepValues(maxValue);
+
+                double selectedValue = Double.NaN;
+                if (rawValue != null && !rawValue.trim().isEmpty()) {
+                    selectedValue = parseDouble(rawValue.trim(), Double.NaN);
+                }
+                int selectedIndex = 0;
+                if (Double.isFinite(selectedValue) && selectedValue > 0.0) {
+                    double clamped = Math.max(steps.get(0), Math.min(maxValue, selectedValue));
+                    selectedIndex = findClosestScaleBarStepIndex(steps, clamped);
+                }
+
+                return new ScaleBarControlModel(unit, maxValue, steps, selectedIndex);
+            }
+
+            private List<Double> buildScaleBarStepValues(double maxValue) {
+                List<Double> candidates = new ArrayList<>();
+                if (!Double.isFinite(maxValue) || maxValue <= 0.0) {
+                    candidates.add(1.0);
+                    candidates.add(2.0);
+                    candidates.add(5.0);
+                    candidates.add(10.0);
+                    candidates.add(20.0);
+                    return candidates;
+                }
+
+                for (int exp = -6; exp <= 9; exp++) {
+                    double base = Math.pow(10.0, exp);
+                    double[] factors = { 1.0, 2.0, 5.0 };
+                    for (double factor : factors) {
+                        double value = factor * base;
+                        if (value <= maxValue + 1e-9) {
+                            candidates.add(value);
+                        }
+                    }
+                }
+
+                if (candidates.isEmpty()) {
+                    candidates.add(maxValue);
+                }
+
+                int from = Math.max(0, candidates.size() - 5);
+                List<Double> steps = new ArrayList<>(candidates.subList(from, candidates.size()));
+                while (steps.size() < 5) {
+                    double smallest = steps.get(0);
+                    double next = smallest / (smallest >= 1.0 ? 2.0 : 2.5);
+                    if (!Double.isFinite(next) || next <= 0.0) {
+                        next = smallest;
+                    }
+                    steps.add(0, next);
+                }
+
+                steps.add(0, 0.0);
+                return steps;
+            }
+
+            private int findClosestScaleBarStepIndex(List<Double> steps, double value) {
+                int closest = 0;
+                double bestDistance = Double.POSITIVE_INFINITY;
+                for (int i = 0; i < steps.size(); i++) {
+                    double distance = Math.abs(steps.get(i) - value);
+                    if (distance < bestDistance) {
+                        bestDistance = distance;
+                        closest = i;
+                    }
+                }
+                return closest;
+            }
+
+            private static final class ScaleBarControlModel {
+                private final String unitLabel;
+                private final List<Double> stepValues;
+                private final int selectedIndex;
+
+                private ScaleBarControlModel(String unitLabel,
+                        double maxValue,
+                        List<Double> stepValues,
+                        int selectedIndex) {
+                    this.unitLabel = unitLabel;
+                    this.stepValues = stepValues;
+                    this.selectedIndex = selectedIndex;
+                }
+            }
+
+            private int parseIntInRange(String raw, int min, int max, int fallback) {
+                if (raw == null || raw.trim().isEmpty()) {
+                    return fallback;
+                }
+                try {
+                    int value = Integer.parseInt(raw.trim());
+                    if (value < min) {
+                        return min;
+                    }
+                    if (value > max) {
+                        return max;
+                    }
+                    return value;
+                } catch (NumberFormatException ex) {
+                    return fallback;
+                }
+            }
+
+            private JPanel createButtonRow(JButton... buttons) {
+                JPanel row = new JPanel(new GridLayout(1, buttons.length, 6, 0));
+                row.setOpaque(false);
+                row.setMaximumSize(new Dimension(Integer.MAX_VALUE, 28));
+                for (JButton button : buttons) {
+                    row.add(button);
+                }
+                return row;
+            }
+
+            private void clearPanelPropertyFields() {
+                this.panelXField.setText("-");
+                this.panelYField.setText("-");
+                this.panelWidthField.setText("-");
+                this.panelHeightField.setText("-");
+                this.panelDataSourceField.setText("-");
+                this.panelLabelField.setText("");
+                this.providerPropertiesPanel.removeAll();
+                this.providerPropertyEditors.clear();
+                this.providerPropertiesPanel.revalidate();
+                this.providerPropertiesPanel.repaint();
+                selectDefaultPanelType();
+            }
+
+            private void selectDefaultPanelType() {
+                if (this.panelTypeCombo.getItemCount() == 0) {
+                    return;
+                }
+                if (this.contentProviders.containsKey(DEFAULT_PANEL_TYPE)) {
+                    this.panelTypeCombo.setSelectedItem(DEFAULT_PANEL_TYPE);
                 } else {
-                    child.xMm = container.xMm;
-                    child.yMm = cursorMm;
-                    child.widthMm = container.widthMm;
-                    child.heightMm = eachMm;
+                    this.panelTypeCombo.setSelectedIndex(0);
                 }
-                clearScaleBarAttachmentOnResize(child, oldWidth, oldHeight, child.widthMm, child.heightMm);
-                cursorMm += eachMm + gapMm;
             }
         }
 
-        private void relayoutContainerChildrenPreserveDistribution(FigurePanelItem container) {
-            if (container == null || container.childPanels.isEmpty() || container.splitOrientation == null) {
-                return;
+        private interface ZoomListener {
+            void zoomChanged(double newZoom);
+        }
+
+        private interface MousePositionListener {
+            void mousePositionChanged(double xMm, double yMm);
+        }
+
+        private interface SelectionListener {
+            void selectionChanged(FigurePanelSnapshot snapshot);
+        }
+
+        private interface PreviewModeListener {
+            void previewModeChanged(boolean previewEnabled);
+        }
+
+        private interface PanelDoubleClickListener {
+            void panelDoubleClicked();
+        }
+
+        private interface PanelContextMenuListener {
+            void showContextMenu(FigurePanelSnapshot snapshot, Component invoker, int x, int y);
+        }
+
+        private interface NestedPanelDropListener {
+            void nestedPanelsSwapped(int firstPanelId, int secondPanelId);
+        }
+
+        private interface LinkedViewUpdateListener {
+            void linkedViewUpdated(int sourcePanelId);
+        }
+
+        private enum SplitOrientation {
+            HORIZONTAL,
+            VERTICAL
+        }
+
+        private static final class FigurePanelSnapshot {
+            private final double xMm;
+            private final double yMm;
+            private final double widthMm;
+            private final double heightMm;
+            private final String typeName;
+            private final String dataSource;
+            private final String labelText;
+            private final int selectedItemId;
+            private final Map<String, String> customProperties;
+            private final boolean isGuideSelection;
+            private final int guideOrientation;
+            private final double guidePositionMm;
+
+            private FigurePanelSnapshot(double xMm, double yMm, double widthMm, double heightMm, String typeName,
+                    int selectedItemId,
+                String dataSource, String labelText, Map<String, String> customProperties) {
+                this.xMm = xMm;
+                this.yMm = yMm;
+                this.widthMm = widthMm;
+                this.heightMm = heightMm;
+                this.typeName = typeName;
+                this.selectedItemId = selectedItemId;
+                this.dataSource = dataSource;
+                this.labelText = labelText;
+                this.customProperties = customProperties;
+                this.isGuideSelection = false;
+                this.guideOrientation = 0;
+                this.guidePositionMm = Double.NaN;
             }
 
-            int count = container.childPanels.size();
-            double gapMm = Math.max(0.0, container.splitGapMm);
-            double axisLengthMm = container.splitOrientation == SplitOrientation.VERTICAL
-                    ? container.widthMm
-                    : container.heightMm;
-            double usableMm = axisLengthMm - (count - 1) * gapMm;
-
-            if (usableMm < count * MIN_PANEL_SIZE_MM) {
-                relayoutContainerChildrenEqual(container);
-                return;
-            }
-
-            double[] currentSizes = new double[count];
-            double sumSizes = 0.0;
-            for (int i = 0; i < count; i++) {
-                FigurePanelItem child = container.childPanels.get(i);
-                currentSizes[i] = container.splitOrientation == SplitOrientation.VERTICAL
-                        ? Math.max(MIN_PANEL_SIZE_MM, child.widthMm)
-                        : Math.max(MIN_PANEL_SIZE_MM, child.heightMm);
-                sumSizes += currentSizes[i];
-            }
-
-            if (sumSizes <= 0.0) {
-                relayoutContainerChildrenEqual(container);
-                return;
-            }
-
-            double minTotalMm = count * MIN_PANEL_SIZE_MM;
-            double remainderMm = usableMm - minTotalMm;
-            double[] weights = new double[count];
-            double totalWeight = 0.0;
-            for (int i = 0; i < count; i++) {
-                weights[i] = Math.max(0.0, currentSizes[i] - MIN_PANEL_SIZE_MM);
-                totalWeight += weights[i];
-            }
-
-            double cursorMm = container.splitOrientation == SplitOrientation.VERTICAL ? container.xMm : container.yMm;
-            for (int i = 0; i < count; i++) {
-                FigurePanelItem child = container.childPanels.get(i);
-                double oldWidth = child.widthMm;
-                double oldHeight = child.heightMm;
-                double extraMm;
-                if (remainderMm <= 0.0) {
-                    extraMm = 0.0;
-                } else if (totalWeight <= 0.0) {
-                    extraMm = remainderMm / count;
-                } else {
-                    extraMm = remainderMm * (weights[i] / totalWeight);
-                }
-
-                double childSizeMm = MIN_PANEL_SIZE_MM + extraMm;
-                if (container.splitOrientation == SplitOrientation.VERTICAL) {
-                    child.xMm = cursorMm;
-                    child.yMm = container.yMm;
-                    child.widthMm = childSizeMm;
-                    child.heightMm = container.heightMm;
-                } else {
-                    child.xMm = container.xMm;
-                    child.yMm = cursorMm;
-                    child.widthMm = container.widthMm;
-                    child.heightMm = childSizeMm;
-                }
-                clearScaleBarAttachmentOnResize(child, oldWidth, oldHeight, child.widthMm, child.heightMm);
-                cursorMm += childSizeMm + gapMm;
+            private FigurePanelSnapshot(int guideOrientation, double guidePositionMm) {
+                this.xMm = 0.0;
+                this.yMm = 0.0;
+                this.widthMm = 0.0;
+                this.heightMm = 0.0;
+                this.typeName = GUIDE_ITEM_TYPE;
+                this.selectedItemId = 0;
+                this.dataSource = null;
+                this.labelText = null;
+                this.customProperties = new LinkedHashMap<>();
+                this.isGuideSelection = true;
+                this.guideOrientation = guideOrientation;
+                this.guidePositionMm = guidePositionMm;
             }
         }
 
-        private void rebalanceContainerSiblingsAroundChild(FigurePanelItem child) {
-            if (child == null || child.parentContainer == null) {
-                return;
+        private static final class InfiniteCanvas extends JPanel {
+
+            private static final int WORLD_SIZE_MM = 50000;
+            private static final double BASE_PIXELS_PER_MM = 4.0;
+            private static final double MIN_ZOOM = 0.05;
+            private static final double MAX_ZOOM = 16.0;
+            private static final double MIN_PANEL_SIZE_MM = 1.0;
+            private static final double CHILD_SPLIT_GAP_MM = 1.0;
+            private static final int HANDLE_SIZE_PX = 8;
+            private static final int PANEL_ACTION_HANDLE_SIZE_PX = 10;
+            private static final int SPLIT_HANDLE_RADIUS_PX = 6;
+            private static final int GUIDE_HANDLE_SIZE_PX = 10;
+            private static final int GUIDE_HANDLE_OFFSET_PX = 12;
+            private static final int SNAP_DISTANCE_PX = 10;
+            private static final int DRAW_CREATE_THRESHOLD_PX = 4;
+            private static final BufferedImage EMPTY_CANVAS_ROCKET = loadEmptyCanvasRocket();
+            private static final List<String> REQUIRED_UPDATE_SITES = loadRequiredUpdateSites();
+
+            private final RenderWaitOverlay renderWaitOverlay = new RenderWaitOverlay();
+            private final List<Double> verticalGuidesMm = new ArrayList<>();
+            private final List<Double> horizontalGuidesMm = new ArrayList<>();
+            private final List<FigurePanelItem> figurePanels = new ArrayList<>();
+            private int nextPanelInternalImageId = -1;
+
+            private double zoom = 1.0;
+            private int draggedGuideOrientation = 0;
+            private double draggedGuideMm = 0.0;
+            private Point panAnchorView;
+            private Point panAnchorPointer;
+            private ZoomListener zoomListener;
+            private MousePositionListener mousePositionListener;
+            private SelectionListener selectionListener;
+            private FigurePanelItem selectedFigurePanel;
+            private final Set<FigurePanelItem> selectedFigurePanels = new LinkedHashSet<>();
+            private InteractionMode interactionMode = InteractionMode.NONE;
+            private double dragOffsetXmm;
+            private double dragOffsetYmm;
+            private double drawStartXmm;
+            private double drawStartYmm;
+            private boolean drawStartedOnPage;
+            private Point drawStartPointPx;
+            private Point marqueeStartPointPx;
+            private Point marqueeCurrentPointPx;
+            private FigurePanelItem marqueeClickPanel;
+            private FigurePanelItem lastClickedPanel;
+            private Point nestedDragStartPointPx;
+            private Point nestedDragCurrentPointPx;
+            private boolean nestedDragStarted;
+            private FigurePanelItem activeFigurePanel;
+            private double resizeAnchorXmm;
+            private double resizeAnchorYmm;
+            private int activeGuideOrientation = 0;
+            private int activeGuideIndex = -1;
+            private SplitHandleHit activeSplitHandle;
+            private int selectedGuideOrientation = 0;
+            private int selectedGuideIndex = -1;
+            private FigurePanelState copiedFigurePanelState;
+            private LabelStyle copiedPanelLabelStyle;
+            private DisplaySettings copiedDisplaySettings;
+            private LutSettings copiedLutSettings;
+            private boolean previewMode = false;
+            private PreviewModeListener previewModeListener;
+            private PanelDoubleClickListener panelDoubleClickListener;
+            private PanelContextMenuListener panelContextMenuListener;
+            private NestedPanelDropListener nestedPanelDropListener;
+            private LinkedViewUpdateListener linkedViewUpdateListener;
+            private double labelCornerSnapThresholdMm = 1.0;
+            private final Rectangle updateSitesLinkBounds = new Rectangle();
+            private final Map<String, Boolean> updateSiteStatuses = new LinkedHashMap<>();
+            private Object updateService;
+
+            private InfiniteCanvas() {
+                setOpaque(true);
+                setBackground(Color.WHITE);
+                setFocusable(true);
+                setRequestFocusEnabled(true);
+                updatePreferredSize();
+                installMouseControls();
             }
 
-            FigurePanelItem container = child.parentContainer;
-            SplitOrientation orientation = container.splitOrientation;
-            if (orientation == null || container.childPanels.isEmpty()) {
-                return;
+            private void setZoomListener(ZoomListener listener) {
+                this.zoomListener = listener;
             }
 
-            int count = container.childPanels.size();
-            int childIndex = container.childPanels.indexOf(child);
-            if (childIndex < 0) {
-                return;
+            private void setMousePositionListener(MousePositionListener listener) {
+                this.mousePositionListener = listener;
             }
 
-            double gapMm = Math.max(0.0, container.splitGapMm);
-            double axisLengthMm = orientation == SplitOrientation.VERTICAL ? container.widthMm : container.heightMm;
-            double usableMm = axisLengthMm - (count - 1) * gapMm;
-            if (usableMm < count * MIN_PANEL_SIZE_MM) {
-                relayoutContainerChildrenEqual(container);
-                return;
+            private void setSelectionListener(SelectionListener listener) {
+                this.selectionListener = listener;
             }
 
-            int beforeCount = childIndex;
-            int afterCount = count - childIndex - 1;
+            private void setPreviewModeListener(PreviewModeListener listener) {
+                this.previewModeListener = listener;
+            }
 
-            double beforeMinMm = beforeCount * MIN_PANEL_SIZE_MM;
-            double afterMinMm = afterCount * MIN_PANEL_SIZE_MM;
-            double childMaxMm = usableMm - beforeMinMm - afterMinMm;
+            private void setPanelDoubleClickListener(PanelDoubleClickListener listener) {
+                this.panelDoubleClickListener = listener;
+            }
 
-            double requestedChildSizeMm = orientation == SplitOrientation.VERTICAL ? child.widthMm : child.heightMm;
-            double childSizeMm = Math.max(MIN_PANEL_SIZE_MM, Math.min(childMaxMm, requestedChildSizeMm));
+            private void setPanelContextMenuListener(PanelContextMenuListener listener) {
+                this.panelContextMenuListener = listener;
+            }
 
-            double parentStartMm = orientation == SplitOrientation.VERTICAL ? container.xMm : container.yMm;
-            double requestedBeforeMm = (orientation == SplitOrientation.VERTICAL ? child.xMm : child.yMm) - parentStartMm;
-            double remainingForSiblingsMm = usableMm - childSizeMm;
-            double beforeMaxMm = remainingForSiblingsMm - afterMinMm;
-            double beforeMm = Math.max(beforeMinMm, Math.min(beforeMaxMm, requestedBeforeMm));
-            double afterMm = remainingForSiblingsMm - beforeMm;
+            private void setNestedPanelDropListener(NestedPanelDropListener listener) {
+                this.nestedPanelDropListener = listener;
+            }
 
-            double beforeEachMm = beforeCount > 0 ? beforeMm / beforeCount : 0.0;
-            double afterEachMm = afterCount > 0 ? afterMm / afterCount : 0.0;
-            double cursorMm = parentStartMm;
+            private void setLinkedViewUpdateListener(LinkedViewUpdateListener listener) {
+                this.linkedViewUpdateListener = listener;
+            }
 
-            for (int i = 0; i < count; i++) {
-                FigurePanelItem panel = container.childPanels.get(i);
+            private void setLabelCornerSnapThresholdMm(double thresholdMm) {
+                this.labelCornerSnapThresholdMm = Math.max(0.0, thresholdMm);
+            }
+
+            private void setPreviewMode(boolean previewMode) {
+                if (this.previewMode == previewMode) {
+                    return;
+                }
+                this.previewMode = previewMode;
+                if (this.previewModeListener != null) {
+                    this.previewModeListener.previewModeChanged(this.previewMode);
+                }
+                repaint();
+            }
+
+            private double getZoom() {
+                return zoom;
+            }
+
+            private double getPixelsPerMm() {
+                return BASE_PIXELS_PER_MM * zoom;
+            }
+
+            private int allocatePanelInternalImageId() {
+                int candidate = nextPanelInternalImageId;
+                while (candidate >= 0 || isPanelInternalImageIdInUse(candidate)) {
+                    candidate = nextMoreNegative(candidate);
+                }
+                nextPanelInternalImageId = nextMoreNegative(candidate);
+                return candidate;
+            }
+
+            private String getPanelIdsString() {
+                StringBuilder ids = new StringBuilder();
+                for (FigurePanelItem panel : figurePanels) {
+                    if (panel == null) {
+                        continue;
+                    }
+                    if (ids.length() > 0) {
+                        ids.append(';');
+                    }
+                    ids.append(panel.internalImageId);
+                }
+                return ids.toString();
+            }
+
+            private String getPanelBoundsCsv(int panelItemId) {
+                FigurePanelItem panel = findFigurePanelByItemId(panelItemId);
+                if (panel == null) {
+                    return "";
+                }
+                return Double.toString(panel.xMm) + ";"
+                        + Double.toString(panel.yMm) + ";"
+                        + Double.toString(panel.widthMm) + ";"
+                        + Double.toString(panel.heightMm);
+            }
+
+            private boolean adjustPanelByItemId(int panelItemId, double xMm, double yMm,
+                    double widthMm, double heightMm) {
+                FigurePanelItem panel = findFigurePanelByItemId(panelItemId);
+                if (panel == null) {
+                    return false;
+                }
+
                 double oldWidth = panel.widthMm;
                 double oldHeight = panel.heightMm;
-                double panelSizeMm;
-                if (i < childIndex) {
-                    panelSizeMm = beforeEachMm;
-                } else if (i == childIndex) {
-                    panelSizeMm = childSizeMm;
-                } else {
-                    panelSizeMm = afterEachMm;
-                }
-
-                if (orientation == SplitOrientation.VERTICAL) {
-                    panel.xMm = cursorMm;
-                    panel.yMm = container.yMm;
-                    panel.widthMm = panelSizeMm;
-                    panel.heightMm = container.heightMm;
-                } else {
-                    panel.xMm = container.xMm;
-                    panel.yMm = cursorMm;
-                    panel.widthMm = container.widthMm;
-                    panel.heightMm = panelSizeMm;
-                }
+                panel.xMm = xMm;
+                panel.yMm = yMm;
+                panel.widthMm = Math.max(MIN_PANEL_SIZE_MM, widthMm);
+                panel.heightMm = Math.max(MIN_PANEL_SIZE_MM, heightMm);
                 clearScaleBarAttachmentOnResize(panel, oldWidth, oldHeight, panel.widthMm, panel.heightMm);
-                cursorMm += panelSizeMm + gapMm;
-            }
-        }
-
-        private void relayoutContainerDescendants(FigurePanelItem panel) {
-            if (panel == null) {
-                return;
-            }
-
-            if (!panel.childPanels.isEmpty()) {
-                relayoutNestedChildrenRecursively(panel);
-            }
-
-            if (panel.parentContainer != null) {
-                rebalanceContainerSiblingsAroundChild(panel);
-            }
-        }
-
-        private void relayoutNestedChildrenRecursively(FigurePanelItem panel) {
-            if (panel == null || panel.childPanels.isEmpty()) {
-                return;
-            }
-
-            relayoutContainerChildrenPreserveDistribution(panel);
-            for (FigurePanelItem child : panel.childPanels) {
-                relayoutNestedChildrenRecursively(child);
-            }
-        }
-
-        private void collapseContainerIfTooFewChildren(FigurePanelItem container) {
-            if (container == null || container.childPanels.size() >= 2) {
-                return;
-            }
-
-            List<FigurePanelItem> remainingChildren = new ArrayList<>(container.childPanels);
-            for (FigurePanelItem child : remainingChildren) {
-                removePanelRecursively(child);
-            }
-            container.childPanels.clear();
-            container.splitOrientation = null;
-        }
-
-        private boolean removeSelectedFigurePanelByMerge() {
-            if (selectedFigurePanel == null || selectedFigurePanel.parentContainer == null) {
-                return false;
-            }
-
-            FigurePanelItem selectedChild = selectedFigurePanel;
-            FigurePanelItem container = selectedChild.parentContainer;
-            int selectedIndex = container.childPanels.indexOf(selectedChild);
-            if (selectedIndex < 0) {
-                return false;
-            }
-
-            if (container.childPanels.size() == 1) {
-                container.childPanels.clear();
-                container.splitOrientation = null;
-                container.imageContent = selectedChild.imageContent;
-                container.typeName = selectedChild.typeName;
-                container.dataSource = selectedChild.dataSource;
-                container.sourceRectCoords = selectedChild.sourceRectCoords;
-                container.sourceRectPanelWidthMm = selectedChild.sourceRectPanelWidthMm;
-                container.sourceRectPanelHeightMm = selectedChild.sourceRectPanelHeightMm;
-                container.imageData = selectedChild.imageData == null ? new DataSource() : selectedChild.imageData.clone();
-                container.customProperties = new LinkedHashMap<>(selectedChild.customProperties);
-                container.labelText = selectedChild.labelText;
-                container.labelOffsetXmm = selectedChild.labelOffsetXmm;
-                container.labelOffsetYmm = selectedChild.labelOffsetYmm;
-                container.labelFontName = selectedChild.labelFontName;
-                container.labelFontStyle = selectedChild.labelFontStyle;
-                container.labelFontSize = selectedChild.labelFontSize;
-                container.labelColorHex = selectedChild.labelColorHex;
-                figurePanels.remove(selectedChild);
-                selectedChild.parentContainer = null;
-                setSelectedFigurePanel(container);
+                relayoutContainerDescendants(panel);
                 notifySelectionChanged();
                 repaint();
                 return true;
             }
 
-            FigurePanelItem mergeTarget = chooseClosestSibling(container, selectedIndex);
-            if (mergeTarget == null) {
+            private int normalizePanelInternalImageId(int candidate, java.util.Set<Integer> usedIds) {
+                if (candidate < 0 && !usedIds.contains(candidate)) {
+                    usedIds.add(candidate);
+                    return candidate;
+                }
+                int replacement = nextPanelInternalImageId;
+                while (replacement >= 0 || usedIds.contains(replacement)) {
+                    replacement = nextMoreNegative(replacement);
+                }
+                usedIds.add(replacement);
+                nextPanelInternalImageId = nextMoreNegative(replacement);
+                return replacement;
+            }
+
+            private boolean isPanelInternalImageIdInUse(int candidate) {
+                for (FigurePanelItem panel : figurePanels) {
+                    if (panel.internalImageId == candidate) {
+                        return true;
+                    }
+                }
                 return false;
             }
 
-            double gapMm = Math.max(0.0, container.splitGapMm);
-            boolean mergeWithPrevious = container.childPanels.indexOf(mergeTarget) == selectedIndex - 1;
-            boolean vertical = container.splitOrientation == SplitOrientation.VERTICAL;
+            private int nextMoreNegative(int value) {
+                return value == Integer.MIN_VALUE ? -1 : value - 1;
+            }
 
-            if (mergeWithPrevious) {
-                if (vertical) {
-                    mergeTarget.widthMm += selectedChild.widthMm + gapMm;
-                } else {
-                    mergeTarget.heightMm += selectedChild.heightMm + gapMm;
+            private void setZoom(double targetZoom, Point viewportPoint) {
+                double clamped = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, targetZoom));
+                double oldZoom = this.zoom;
+                if (Math.abs(clamped - oldZoom) < 1e-9) {
+                    return;
                 }
-            } else {
-                if (vertical) {
-                    mergeTarget.xMm -= selectedChild.widthMm + gapMm;
-                    mergeTarget.widthMm += selectedChild.widthMm + gapMm;
+
+                JViewport viewport = getViewport();
+                Point viewPos = viewport != null ? viewport.getViewPosition() : new Point(0, 0);
+                Point anchor = viewportPoint;
+                if (anchor == null && viewport != null) {
+                    anchor = new Point(viewport.getWidth() / 2, viewport.getHeight() / 2);
+                }
+
+                double anchorMmX = 0.0;
+                double anchorMmY = 0.0;
+                if (anchor != null) {
+                    int anchorViewX = viewPos.x + anchor.x;
+                    int anchorViewY = viewPos.y + anchor.y;
+                    anchorMmX = xPixelToMm(anchorViewX);
+                    anchorMmY = yPixelToMm(anchorViewY);
+                }
+
+                this.zoom = clamped;
+                updatePreferredSize();
+                revalidate();
+
+                if (viewport != null && anchor != null) {
+                    int anchorViewX = mmToXPixel(anchorMmX);
+                    int anchorViewY = mmToYPixel(anchorMmY);
+                    int newX = anchorViewX - anchor.x;
+                    int newY = anchorViewY - anchor.y;
+                    viewport.setViewPosition(clampToViewport(new Point(newX, newY), viewport));
+                }
+
+                if (zoomListener != null) {
+                    zoomListener.zoomChanged(this.zoom);
+                }
+
+                repaint();
+            }
+
+            private void setDraggedGuide(boolean active, int orientation, double guideMm) {
+                if (!active) {
+                    this.draggedGuideOrientation = 0;
+                    repaint();
+                    return;
+                }
+                this.draggedGuideOrientation = orientation;
+                this.draggedGuideMm = guideMm;
+                repaint();
+            }
+
+            private void commitGuide(int orientation, double guideMm) {
+                if (orientation > 0) {
+                    verticalGuidesMm.add(guideMm);
                 } else {
-                    mergeTarget.yMm -= selectedChild.heightMm + gapMm;
-                    mergeTarget.heightMm += selectedChild.heightMm + gapMm;
+                    horizontalGuidesMm.add(guideMm);
+                }
+                repaint();
+            }
+
+            private CanvasStateSnapshot captureStateSnapshot() {
+                List<Double> vertical = new ArrayList<>(verticalGuidesMm);
+                List<Double> horizontal = new ArrayList<>(horizontalGuidesMm);
+                List<FigurePanelState> panels = new ArrayList<>();
+                Map<FigurePanelItem, Integer> panelIndexes = new HashMap<>();
+                for (int i = 0; i < figurePanels.size(); i++) {
+                    panelIndexes.put(figurePanels.get(i), i);
+                }
+                for (FigurePanelItem panel : figurePanels) {
+                    int parentIndex = -1;
+                    if (panel.parentContainer != null) {
+                        Integer mapped = panelIndexes.get(panel.parentContainer);
+                        parentIndex = mapped == null ? -1 : mapped.intValue();
+                    }
+                    panels.add(new FigurePanelState(panel.xMm, panel.yMm, panel.widthMm, panel.heightMm,
+                        panel.internalImageId,
+                            panel.typeName,
+                            panel.dataSource,
+                            panel.sourceRectCoords,
+                            panel.sourceRectPanelWidthMm,
+                            panel.sourceRectPanelHeightMm,
+                            panel.imageData == null ? new DataSource() : panel.imageData.clone(),
+                            new LinkedHashMap<>(panel.customProperties),
+                            panel.imageContent,
+                            panel.labelText,
+                            panel.labelOffsetXmm,
+                            panel.labelOffsetYmm,
+                            panel.labelFontName,
+                            panel.labelFontStyle,
+                            panel.labelFontSize,
+                            panel.labelColorHex,
+                            panel.svgFragment,
+                            panel.renderedImageWidthPx,
+                            panel.renderedImageHeightPx,
+                            panel.linkGroupId,
+                            parentIndex,
+                            panel.splitOrientation,
+                            panel.splitGapMm));
+                }
+                return new CanvasStateSnapshot(zoom, vertical, horizontal, panels);
+            }
+
+            private void applyStateSnapshot(CanvasStateSnapshot snapshot) {
+                if (snapshot == null) {
+                    return;
+                }
+
+                renderWaitOverlay.reset();
+                setZoom(snapshot.zoom, null);
+
+                verticalGuidesMm.clear();
+                verticalGuidesMm.addAll(snapshot.verticalGuidesMm);
+
+                horizontalGuidesMm.clear();
+                horizontalGuidesMm.addAll(snapshot.horizontalGuidesMm);
+
+                figurePanels.clear();
+                nextPanelInternalImageId = -1;
+                java.util.Set<Integer> usedIds = new java.util.HashSet<>();
+                for (FigurePanelState panel : snapshot.figurePanels) {
+                    int normalizedId = normalizePanelInternalImageId(panel.internalImageId, usedIds);
+                    FigurePanelItem item = new FigurePanelItem(panel.xMm, panel.yMm, panel.widthMm, panel.heightMm,
+                            normalizedId);
+                    item.typeName = panel.typeName;
+                    item.dataSource = panel.dataSource;
+                    item.sourceRectCoords = panel.sourceRectCoords;
+                    item.sourceRectPanelWidthMm = panel.sourceRectPanelWidthMm;
+                    item.sourceRectPanelHeightMm = panel.sourceRectPanelHeightMm;
+                    item.imageData = panel.imageData == null ? new DataSource() : panel.imageData.clone();
+                    item.customProperties = new LinkedHashMap<>(panel.customProperties);
+                    item.imageContent = panel.imageContent;
+                    item.labelText = panel.labelText;
+                    item.labelOffsetXmm = panel.labelOffsetXmm;
+                    item.labelOffsetYmm = panel.labelOffsetYmm;
+                    item.labelFontName = panel.labelFontName;
+                    item.labelFontStyle = panel.labelFontStyle;
+                    item.labelFontSize = panel.labelFontSize;
+                    item.labelColorHex = panel.labelColorHex;
+                    item.svgFragment = panel.svgFragment;
+                    item.renderedImageWidthPx = panel.renderedImageWidthPx;
+                    item.renderedImageHeightPx = panel.renderedImageHeightPx;
+                    item.linkGroupId = FIGUREJ_PANEL_TYPE.equals(item.typeName) ? panel.linkGroupId : 0;
+                    item.splitOrientation = panel.splitOrientation;
+                    item.splitGapMm = panel.splitGapMm;
+                    if (item.imageContent != null && (item.renderedImageWidthPx <= 0 || item.renderedImageHeightPx <= 0)) {
+                        item.renderedImageWidthPx = item.imageContent.getWidth();
+                        item.renderedImageHeightPx = item.imageContent.getHeight();
+                    }
+                    figurePanels.add(item);
+                }
+
+                for (int i = 0; i < snapshot.figurePanels.size(); i++) {
+                    FigurePanelState state = snapshot.figurePanels.get(i);
+                    if (state.parentPanelIndex < 0 || state.parentPanelIndex >= figurePanels.size()) {
+                        continue;
+                    }
+                    FigurePanelItem child = figurePanels.get(i);
+                    FigurePanelItem parent = figurePanels.get(state.parentPanelIndex);
+                    child.parentContainer = parent;
+                    if (!parent.childPanels.contains(child)) {
+                        parent.childPanels.add(child);
+                    }
+                }
+
+                for (FigurePanelItem panel : figurePanels) {
+                    if (panel != null && !panel.childPanels.isEmpty()) {
+                        clearPanelLabel(panel);
+                    }
+                }
+                Set<Integer> loadedLinkGroups = new LinkedHashSet<>();
+                for (FigurePanelItem panel : figurePanels) {
+                    if (panel != null && panel.linkGroupId > 0) {
+                        loadedLinkGroups.add(panel.linkGroupId);
+                    }
+                }
+                dissolveSingletonLinkGroups(loadedLinkGroups);
+
+                selectedFigurePanel = null;
+                selectedFigurePanels.clear();
+                clearGuideSelectionInternal();
+                interactionMode = InteractionMode.NONE;
+                notifySelectionChanged();
+                repaint();
+            }
+
+            private void installMouseControls() {
+                MouseAdapter adapter = new MouseAdapter() {
+                    private FigurePanelItem pressedPanel;
+
+                    @Override
+                    public void mousePressed(MouseEvent e) {
+                        pressedPanel = null;
+                        reportMousePosition(e.getPoint());
+
+                        if (figurePanels.isEmpty() && SwingUtilities.isLeftMouseButton(e)
+                                && updateSitesLinkBounds.contains(e.getPoint())) {
+                            ij.IJ.doCommand("Update...");
+                            e.consume();
+                            return;
+                        }
+
+                        if (SwingUtilities.isRightMouseButton(e) || e.isPopupTrigger()) {
+                            double popupXmm = xPixelToMm(e.getX());
+                            double popupYmm = yPixelToMm(e.getY());
+                            FigurePanelItem popupPanel = findFigurePanelAt(popupXmm, popupYmm);
+                            if (popupPanel != null) {
+                                requestCanvasFocusForShortcuts();
+                                selectFigurePanelForMove(popupPanel);
+                                if (panelContextMenuListener != null) {
+                                    panelContextMenuListener.showContextMenu(
+                                            getSelectedFigurePanelSnapshot(), InfiniteCanvas.this, e.getX(), e.getY());
+                                }
+                                e.consume();
+                            }
+                            return;
+                        }
+
+                        if (SwingUtilities.isMiddleMouseButton(e)
+                                || (SwingUtilities.isLeftMouseButton(e) && e.isAltDown())) {
+                            JViewport vp = getViewport();
+                            if (vp != null) {
+                                panAnchorView = vp.getViewPosition();
+                                panAnchorPointer = e.getPoint();
+                                interactionMode = InteractionMode.PAN;
+                            }
+                            return;
+                        }
+
+                        if (!SwingUtilities.isLeftMouseButton(e)) {
+                            return;
+                        }
+
+                        double xMm = xPixelToMm(e.getX());
+                        double yMm = yPixelToMm(e.getY());
+                        FigurePanelItem clickedPanel = findFigurePanelAt(xMm, yMm);
+
+                        GuideHandleHit guideHandleHit = findGuideHandleHit(e.getPoint());
+                        if (guideHandleHit != null) {
+                            selectGuide(guideHandleHit.orientation, guideHandleHit.index);
+                            interactionMode = InteractionMode.GUIDE_ADJUST;
+                            activeGuideOrientation = guideHandleHit.orientation;
+                            activeGuideIndex = guideHandleHit.index;
+                            return;
+                        }
+
+                        if (e.isShiftDown()) {
+                            requestCanvasFocusForShortcuts();
+                            marqueeStartPointPx = e.getPoint();
+                            marqueeCurrentPointPx = e.getPoint();
+                            marqueeClickPanel = findFigurePanelAt(xMm, yMm);
+                            interactionMode = InteractionMode.MARQUEE;
+                            repaint();
+                            return;
+                        }
+
+                        PanelActionHandleHit panelActionHandleHit = findPanelActionHandleHit(e.getPoint());
+                        if (panelActionHandleHit != null) {
+                            requestCanvasFocusForShortcuts();
+                            if (panelActionHandleHit.handleType == PanelActionHandleType.SELECT_PANEL) {
+                                selectFigurePanelForMove(panelActionHandleHit.panel);
+                                activeFigurePanel = panelActionHandleHit.panel;
+                                interactionMode = InteractionMode.MOVE;
+                                dragOffsetXmm = xMm - panelActionHandleHit.panel.xMm;
+                                dragOffsetYmm = yMm - panelActionHandleHit.panel.yMm;
+                            } else {
+                                interactionMode = InteractionMode.NONE;
+                            }
+                            return;
+                        }
+
+                        HandleHit handleHit = findHandleHit(e.getPoint());
+                        if (handleHit != null) {
+                            requestCanvasFocusForShortcuts();
+                            setSelectedFigurePanel(handleHit.panel);
+                            activeFigurePanel = handleHit.panel;
+                            interactionMode = InteractionMode.RESIZE;
+                            initializeResizeAnchor(handleHit.panel, handleHit.handleType);
+                            return;
+                        }
+
+                        SplitHandleHit splitHandleHit = findSplitHandleHit(e.getPoint());
+                        if (splitHandleHit != null) {
+                            requestCanvasFocusForShortcuts();
+                            setSelectedFigurePanel(splitHandleHit.targetChildPanel);
+                            activeSplitHandle = splitHandleHit;
+                            interactionMode = InteractionMode.SPLIT_ADJUST;
+                            return;
+                        }
+
+                        LabelHit labelHit = findLabelHit(e.getPoint());
+                        if (labelHit != null) {
+                            requestCanvasFocusForShortcuts();
+                            setSelectedFigurePanel(labelHit.parentPanel);
+                            activeFigurePanel = labelHit.parentPanel;
+                            interactionMode = InteractionMode.LABEL_MOVE;
+                            dragOffsetXmm = xMm - (labelHit.parentPanel.xMm + labelHit.parentPanel.labelOffsetXmm);
+                            dragOffsetYmm = yMm - (labelHit.parentPanel.yMm + labelHit.parentPanel.labelOffsetYmm);
+                            return;
+                        }
+
+                        ScaleBarHit scaleBarHit = findScaleBarHit(e.getPoint());
+                        if (scaleBarHit != null) {
+                            requestCanvasFocusForShortcuts();
+                            setSelectedFigurePanel(scaleBarHit.parentPanel);
+                            activeFigurePanel = scaleBarHit.parentPanel;
+                            interactionMode = InteractionMode.SCALEBAR_MOVE;
+                            dragOffsetXmm = xMm - (scaleBarHit.parentPanel.xMm + scaleBarHit.geometry.xMm);
+                            dragOffsetYmm = yMm - (scaleBarHit.parentPanel.yMm + scaleBarHit.geometry.yMm);
+                            return;
+                        }
+
+                        FigurePanelItem hitPanel = clickedPanel;
+                        if (isPage(hitPanel)) {
+                            drawStartedOnPage = true;
+                            hitPanel = null;
+                        }
+                        if (hitPanel != null) {
+                            requestCanvasFocusForShortcuts();
+                            selectFigurePanelForMove(hitPanel);
+                            pressedPanel = hitPanel;
+                            if (hitPanel.parentContainer != null) {
+                                activeFigurePanel = hitPanel;
+                                nestedDragStartPointPx = e.getPoint();
+                                nestedDragCurrentPointPx = e.getPoint();
+                                nestedDragStarted = false;
+                                interactionMode = InteractionMode.NESTED_PANEL_DRAG;
+                                return;
+                            }
+                            activeFigurePanel = hitPanel;
+                            interactionMode = InteractionMode.MOVE;
+                            dragOffsetXmm = xMm - hitPanel.xMm;
+                            dragOffsetYmm = yMm - hitPanel.yMm;
+                            return;
+                        }
+
+                        setSelectedFigurePanel(null);
+                        activeFigurePanel = null;
+                        drawStartXmm = xMm;
+                        drawStartYmm = yMm;
+                        drawStartPointPx = e.getPoint();
+                        interactionMode = InteractionMode.DRAW;
+                    }
+
+                    @Override
+                    public void mouseClicked(MouseEvent e) {
+                        FigurePanelItem panel = pressedPanel;
+                        pressedPanel = null;
+                        if (!SwingUtilities.isLeftMouseButton(e) || e.isAltDown() || e.isShiftDown()
+                                || panel == null || panel != selectedFigurePanel) {
+                            lastClickedPanel = null;
+                            return;
+                        }
+                        boolean doubleClick = e.getClickCount() == 2 && panel == lastClickedPanel;
+                        // Only completed clicks count; opening must not leave a stale click behind.
+                        lastClickedPanel = e.getClickCount() == 1 ? panel : null;
+                        if (doubleClick && panelDoubleClickListener != null) {
+                            panelDoubleClickListener.panelDoubleClicked();
+                        }
+                    }
+
+                    @Override
+                    public void mouseReleased(MouseEvent e) {
+                        if (interactionMode == InteractionMode.MARQUEE) {
+                            finishMarqueeSelection(e.getPoint());
+                        } else if (interactionMode == InteractionMode.NESTED_PANEL_DRAG) {
+                            finishNestedPanelDrag(e.getPoint());
+                        }
+                        panAnchorView = null;
+                        panAnchorPointer = null;
+                        activeFigurePanel = null;
+                        drawStartedOnPage = false;
+                        drawStartPointPx = null;
+                        marqueeStartPointPx = null;
+                        marqueeCurrentPointPx = null;
+                        marqueeClickPanel = null;
+                        nestedDragStartPointPx = null;
+                        nestedDragCurrentPointPx = null;
+                        nestedDragStarted = false;
+                        activeGuideOrientation = 0;
+                        activeGuideIndex = -1;
+                        activeSplitHandle = null;
+                        interactionMode = InteractionMode.NONE;
+                        repaint();
+                    }
+
+                    @Override
+                    public void mouseDragged(MouseEvent e) {
+                        reportMousePosition(e.getPoint());
+
+                        if (interactionMode == InteractionMode.PAN) {
+                            if (panAnchorView == null || panAnchorPointer == null) {
+                                return;
+                            }
+
+                            JViewport vp = getViewport();
+                            if (vp == null) {
+                                return;
+                            }
+
+                            int dx = e.getX() - panAnchorPointer.x;
+                            int dy = e.getY() - panAnchorPointer.y;
+                            Point next = new Point(panAnchorView.x - dx, panAnchorView.y - dy);
+                            vp.setViewPosition(clampToViewport(next, vp));
+                            return;
+                        }
+
+                        double xMm = xPixelToMm(e.getX());
+                        double yMm = yPixelToMm(e.getY());
+
+                        if (interactionMode == InteractionMode.MARQUEE) {
+                            marqueeCurrentPointPx = e.getPoint();
+                            repaint();
+                            return;
+                        }
+
+                        if (interactionMode == InteractionMode.NESTED_PANEL_DRAG) {
+                            if (nestedDragStartPointPx == null) {
+                                return;
+                            }
+                            nestedDragCurrentPointPx = e.getPoint();
+                            nestedDragStarted = nestedDragStarted
+                                    || nestedDragStartPointPx.distance(nestedDragCurrentPointPx) >= DRAW_CREATE_THRESHOLD_PX;
+                            repaint();
+                            return;
+                        }
+
+                        if (interactionMode == InteractionMode.GUIDE_ADJUST) {
+                            if (activeGuideOrientation > 0 && activeGuideIndex >= 0
+                                    && activeGuideIndex < verticalGuidesMm.size()) {
+                                verticalGuidesMm.set(activeGuideIndex, xMm);
+                                notifySelectionChanged();
+                                repaint();
+                            } else if (activeGuideOrientation < 0 && activeGuideIndex >= 0
+                                    && activeGuideIndex < horizontalGuidesMm.size()) {
+                                horizontalGuidesMm.set(activeGuideIndex, yMm);
+                                notifySelectionChanged();
+                                repaint();
+                            }
+                            return;
+                        }
+
+                        if (interactionMode == InteractionMode.DRAW && activeFigurePanel != null) {
+                            updateRectFromTwoPoints(activeFigurePanel, drawStartXmm, drawStartYmm, xMm, yMm);
+                            notifySelectionChanged();
+                            repaint();
+                            return;
+                        }
+
+                        if (interactionMode == InteractionMode.DRAW && activeFigurePanel == null) {
+                            if (drawStartPointPx == null) {
+                                return;
+                            }
+
+                            int dx = e.getX() - drawStartPointPx.x;
+                            int dy = e.getY() - drawStartPointPx.y;
+                            if (Math.hypot(dx, dy) < DRAW_CREATE_THRESHOLD_PX) {
+                                return;
+                            }
+
+                            FigurePanelItem panel = new FigurePanelItem(drawStartXmm, drawStartYmm,
+                                MIN_PANEL_SIZE_MM, MIN_PANEL_SIZE_MM, allocatePanelInternalImageId());
+                            if (drawStartedOnPage) {
+                                panel.typeName = FIGUREJ_PANEL_TYPE;
+                            }
+                            figurePanels.add(panel);
+                            activeFigurePanel = panel;
+                            setSelectedFigurePanel(panel);
+                            updateRectFromTwoPoints(activeFigurePanel, drawStartXmm, drawStartYmm, xMm, yMm);
+                            notifySelectionChanged();
+                            repaint();
+                            return;
+                        }
+
+                        if (interactionMode == InteractionMode.MOVE && activeFigurePanel != null) {
+                            double rawXmm = xMm - dragOffsetXmm;
+                            double rawYmm = yMm - dragOffsetYmm;
+                            double snapOffsetMm = e.isShiftDown() ? 0.0 : labelCornerSnapThresholdMm;
+                            SnapPosition snapped = snapPanelPosition(activeFigurePanel, rawXmm, rawYmm, snapOffsetMm);
+                            double deltaXmm = snapped.xMm - activeFigurePanel.xMm;
+                            double deltaYmm = snapped.yMm - activeFigurePanel.yMm;
+                            moveSelectedFigurePanels(deltaXmm, deltaYmm);
+                            notifySelectionChanged();
+                            repaint();
+                            return;
+                        }
+
+                        if (interactionMode == InteractionMode.LABEL_MOVE && activeFigurePanel != null) {
+                            double candidateOffsetXmm = xMm - activeFigurePanel.xMm - dragOffsetXmm;
+                            double candidateOffsetYmm = yMm - activeFigurePanel.yMm - dragOffsetYmm;
+                            SnapPosition snappedLabelOffset = snapLabelOffsetForDrag(
+                                activeFigurePanel,
+                                candidateOffsetXmm,
+                                candidateOffsetYmm,
+                                e.isShiftDown(),
+                                labelCornerSnapThresholdMm);
+                            activeFigurePanel.labelOffsetXmm = snappedLabelOffset.xMm;
+                            activeFigurePanel.labelOffsetYmm = snappedLabelOffset.yMm;
+                            notifySelectionChanged();
+                            repaint();
+                            return;
+                        }
+
+                        if (interactionMode == InteractionMode.SCALEBAR_MOVE && activeFigurePanel != null) {
+                            double candidateXmm = xMm - activeFigurePanel.xMm - dragOffsetXmm;
+                            double candidateYmm = yMm - activeFigurePanel.yMm - dragOffsetYmm;
+                            updateScaleBarOffsetForDrag(activeFigurePanel, candidateXmm, candidateYmm);
+                            notifySelectionChanged();
+                            repaint();
+                            return;
+                        }
+
+                        if (interactionMode == InteractionMode.RESIZE && activeFigurePanel != null) {
+                            double snapOffsetMm = e.isShiftDown() ? labelCornerSnapThresholdMm : 0.0;
+                            SnapPosition snappedCorner = snapResizeCorner(activeFigurePanel, xMm, yMm, snapOffsetMm);
+                            updateRectFromTwoPoints(activeFigurePanel, resizeAnchorXmm, resizeAnchorYmm,
+                                    snappedCorner.xMm, snappedCorner.yMm);
+                            relayoutContainerDescendants(activeFigurePanel);
+                            notifySelectionChanged();
+                            repaint();
+                            return;
+                        }
+
+                        if (interactionMode == InteractionMode.SPLIT_ADJUST && activeSplitHandle != null) {
+                            if (activeSplitHandle.orientation == SplitOrientation.VERTICAL) {
+                                adjustContainerSplitBoundary(activeSplitHandle, xMm);
+                            } else {
+                                adjustContainerSplitBoundary(activeSplitHandle, yMm);
+                            }
+                            notifySelectionChanged();
+                            repaint();
+                        }
+                    }
+
+                    @Override
+                    public void mouseWheelMoved(MouseWheelEvent e) {
+                        double factor = e.getPreciseWheelRotation() < 0 ? 1.1 : 1.0 / 1.1;
+                        Point viewportPoint = e.getPoint();
+                        JViewport vp = getViewport();
+                        if (vp != null) {
+                            viewportPoint = SwingUtilities.convertPoint(InfiniteCanvas.this, e.getPoint(), vp);
+                        }
+                        setZoom(zoom * factor, viewportPoint);
+                        reportMousePositionFromViewportPoint(viewportPoint);
+                    }
+
+                    @Override
+                    public void mouseMoved(MouseEvent e) {
+                        reportMousePosition(e.getPoint());
+                        boolean overUpdateLink = figurePanels.isEmpty()
+                                && updateSitesLinkBounds.contains(e.getPoint());
+                        setCursor(overUpdateLink
+                                ? Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
+                                : Cursor.getDefaultCursor());
+                    }
+                };
+
+                addMouseListener(adapter);
+                addMouseMotionListener(adapter);
+                addMouseWheelListener(adapter);
+            }
+
+            private void reportMousePosition(Point canvasPoint) {
+                if (mousePositionListener == null || canvasPoint == null) {
+                    return;
+                }
+
+                // MouseEvent coordinates for this component are already in canvas/view coordinates.
+                double xMm = xPixelToMm(canvasPoint.x);
+                double yMm = yPixelToMm(canvasPoint.y);
+                mousePositionListener.mousePositionChanged(xMm, yMm);
+            }
+
+            private void reportMousePositionFromViewportPoint(Point viewportPoint) {
+                if (mousePositionListener == null || viewportPoint == null) {
+                    return;
+                }
+
+                JViewport vp = getViewport();
+                if (vp == null) {
+                    return;
+                }
+
+                Point viewPos = vp.getViewPosition();
+                double xMm = xPixelToMm(viewPos.x + viewportPoint.x);
+                double yMm = yPixelToMm(viewPos.y + viewportPoint.y);
+                mousePositionListener.mousePositionChanged(xMm, yMm);
+            }
+
+            @Override
+            protected void paintComponent(Graphics g) {
+                setBackground(hasPages() ? new Color(226, 226, 226) : Color.WHITE);
+                super.paintComponent(g);
+
+                Graphics2D g2 = (Graphics2D) g.create();
+                g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+
+                Rectangle clip = g2.getClipBounds();
+                drawPageBackgrounds(g2);
+                drawGrid(g2, clip);
+                drawGuides(g2);
+                drawFigurePanels(g2);
+                drawNestedPanelDragPreview(g2);
+                drawSelectionMarquee(g2);
+                drawEmptyCanvasMessage(g2, clip);
+
+                g2.dispose();
+            }
+
+            private void drawEmptyCanvasMessage(Graphics2D g2, Rectangle clip) {
+                if (!figurePanels.isEmpty()) {
+                    return;
+                }
+
+                JViewport viewport = getViewport();
+                Rectangle visible = viewport != null ? viewport.getViewRect() : clip;
+                if (visible == null || visible.width <= 0 || visible.height <= 0) {
+                    return;
+                }
+
+                String title = "Fig_Space";
+                String subtitle = "The next version of FigureJ";
+                String[] instructions = {
+                        "* Draw figure panels as rectangles",
+                        "* Adujst their sizes and organise them",
+                        "* Assign panels with content providers",
+                        "* Render panels",
+                        "* Export the figure as SVG"
+                };
+                int centerX = visible.x + visible.width / 2;
+                int titleBaseline = visible.y + visible.height / 2 - 36;
+
+                Font originalFont = g2.getFont();
+                Font titleFont = originalFont.deriveFont(Font.BOLD, 26f);
+                Font subtitleFont = originalFont.deriveFont(Font.ITALIC, 17f);
+                Font instructionFont = originalFont.deriveFont(Font.PLAIN, 16f);
+                Font updateSiteFont = originalFont.deriveFont(Font.PLAIN, 14f);
+
+                g2.setColor(new Color(105, 105, 105));
+                g2.setFont(titleFont);
+                FontMetrics titleMetrics = g2.getFontMetrics();
+                if (EMPTY_CANVAS_ROCKET != null) {
+                    int messageLeft = centerX - titleMetrics.stringWidth(title) / 2;
+                    int rocketX = messageLeft - EMPTY_CANVAS_ROCKET.getWidth() - 50;
+                    int rocketY = titleBaseline - titleMetrics.getAscent();
+                    g2.drawImage(EMPTY_CANVAS_ROCKET, rocketX, rocketY, null);
+                }
+                g2.drawString(title, centerX - titleMetrics.stringWidth(title) / 2, titleBaseline);
+
+                g2.setFont(subtitleFont);
+                FontMetrics subtitleMetrics = g2.getFontMetrics();
+                int subtitleBaseline = titleBaseline + 28;
+                g2.drawString(subtitle,
+                        centerX - subtitleMetrics.stringWidth(subtitle) / 2,
+                        subtitleBaseline);
+
+                g2.setFont(instructionFont);
+                FontMetrics instructionMetrics = g2.getFontMetrics();
+                int baseline = subtitleBaseline + 38;
+                int lineSpacing = instructionMetrics.getHeight() + 6;
+                for (String instruction : instructions) {
+                    g2.drawString(instruction,
+                            centerX - instructionMetrics.stringWidth(instruction) / 2,
+                            baseline);
+                    baseline += lineSpacing;
+                }
+
+                refreshUpdateSiteStatuses();
+                if (allRequiredUpdateSitesActive()) {
+                    updateSitesLinkBounds.setBounds(0, 0, 0, 0);
+                } else {
+                    g2.setFont(updateSiteFont);
+                    FontMetrics updateSiteMetrics = g2.getFontMetrics();
+                    baseline += 12;
+                    String warning = "Warning: Some features require these Fiji update sites:";
+                    g2.setColor(new Color(170, 105, 20));
+                    g2.drawString(warning,
+                            centerX - updateSiteMetrics.stringWidth(warning) / 2,
+                            baseline);
+
+                    int updateSiteLineSpacing = updateSiteMetrics.getHeight() + 2;
+                    for (String site : REQUIRED_UPDATE_SITES) {
+                        baseline += updateSiteLineSpacing;
+                        boolean active = Boolean.TRUE.equals(updateSiteStatuses.get(site));
+                        String status = site + (active ? " (active)" : " (missing)");
+                        g2.setColor(active ? new Color(35, 140, 65) : new Color(190, 55, 55));
+                        g2.drawString(status,
+                                centerX - updateSiteMetrics.stringWidth(status) / 2,
+                                baseline);
+                    }
+
+                    baseline += updateSiteLineSpacing + 5;
+                    String updateLink = "Activate missing update sites";
+                    int linkWidth = updateSiteMetrics.stringWidth(updateLink);
+                    int linkX = centerX - linkWidth / 2;
+                    g2.setColor(new Color(35, 95, 180));
+                    g2.drawString(updateLink, linkX, baseline);
+                    g2.drawLine(linkX, baseline + 2, linkX + linkWidth, baseline + 2);
+                    updateSitesLinkBounds.setBounds(
+                            linkX,
+                            baseline - updateSiteMetrics.getAscent(),
+                            linkWidth,
+                            updateSiteMetrics.getHeight() + 3);
+                }
+
+                g2.setFont(originalFont);
+            }
+
+            private static BufferedImage loadEmptyCanvasRocket() {
+                try (InputStream stream = Fig_Space_.class.getResourceAsStream("/imgs/rocket.png")) {
+                    return stream == null ? null : ImageIO.read(stream);
+                } catch (Exception ex) {
+                    return null;
                 }
             }
 
-            container.childPanels.remove(selectedChild);
-            selectedChild.parentContainer = null;
-            figurePanels.remove(selectedChild);
+            private static List<String> loadRequiredUpdateSites() {
+                List<String> sites = new ArrayList<>();
+                try (InputStream stream = Fig_Space_.class.getResourceAsStream("/sites_dependencies.txt")) {
+                    if (stream == null) {
+                        return sites;
+                    }
+                    try (BufferedReader reader = new BufferedReader(
+                            new InputStreamReader(stream, StandardCharsets.UTF_8))) {
+                        String line;
+                        while ((line = reader.readLine()) != null) {
+                            String site = line.trim();
+                            if (!site.isEmpty() && !site.startsWith("#")) {
+                                sites.add(site);
+                            }
+                        }
+                    }
+                } catch (Exception ex) {
+                    sites.clear();
+                }
+                return Collections.unmodifiableList(sites);
+            }
 
-            relayoutNestedChildrenRecursively(mergeTarget);
-            setSelectedFigurePanel(mergeTarget);
-            notifySelectionChanged();
-            repaint();
-            return true;
-        }
+            private void refreshUpdateSiteStatuses() {
+                updateSiteStatuses.clear();
+                for (String site : REQUIRED_UPDATE_SITES) {
+                    updateSiteStatuses.put(site, false);
+                }
 
-        private FigurePanelItem chooseClosestSibling(FigurePanelItem container, int childIndex) {
-            if (container == null || childIndex < 0 || childIndex >= container.childPanels.size()) {
+                try {
+                    Object service = getUpdateService();
+                    if (service == null) {
+                        return;
+                    }
+                    Class<?> updateServiceClass = Class.forName("net.imagej.updater.UpdateService");
+                    java.lang.reflect.Method getUpdateSite = updateServiceClass.getMethod(
+                            "getUpdateSite", String.class);
+                    for (String site : REQUIRED_UPDATE_SITES) {
+                        Object updateSite = getUpdateSite.invoke(service, site);
+                        boolean active = updateSite != null
+                                && Boolean.TRUE.equals(updateSite.getClass().getMethod("isActive").invoke(updateSite));
+                        updateSiteStatuses.put(site, active);
+                    }
+                } catch (Exception ex) {
+                    // Keep all sites marked missing when Fiji's updater service is unavailable.
+                }
+            }
+
+            private boolean allRequiredUpdateSitesActive() {
+                for (String site : REQUIRED_UPDATE_SITES) {
+                    if (!Boolean.TRUE.equals(updateSiteStatuses.get(site))) {
+                        return false;
+                    }
+                }
+                return true;
+            }
+
+            private Object getUpdateService() {
+                if (updateService != null) {
+                    return updateService;
+                }
+                try {
+                    Class<?> legacyServiceClass = Class.forName("net.imagej.legacy.LegacyService");
+                    Object legacyService = legacyServiceClass.getMethod("getInstance").invoke(null);
+                    if (legacyService == null) {
+                        return null;
+                    }
+                    Object context = legacyServiceClass.getMethod("getContext").invoke(legacyService);
+                    Class<?> updateServiceClass = Class.forName("net.imagej.updater.UpdateService");
+                    updateService = context.getClass().getMethod("service", Class.class)
+                            .invoke(context, updateServiceClass);
+                } catch (Exception ex) {
+                    updateService = null;
+                }
+                return updateService;
+            }
+
+            private void drawGrid(Graphics2D g2, Rectangle clip) {
+                double ppm = getPixelsPerMm();
+                int spacingMm = chooseGridSpacingMm();
+                int spacingPx = Math.max(2, (int) Math.round(spacingMm * ppm));
+
+                g2.setColor(new Color(244, 244, 244));
+
+                int startX = (clip.x / spacingPx) * spacingPx;
+                int endX = clip.x + clip.width;
+                for (int x = startX; x <= endX; x += spacingPx) {
+                    g2.drawLine(x, clip.y, x, clip.y + clip.height);
+                }
+
+                int startY = (clip.y / spacingPx) * spacingPx;
+                int endY = clip.y + clip.height;
+                for (int y = startY; y <= endY; y += spacingPx) {
+                    g2.drawLine(clip.x, y, clip.x + clip.width, y);
+                }
+            }
+
+            private int chooseGridSpacingMm() {
+                double ppm = getPixelsPerMm();
+                int[] candidates = { 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000 };
+                for (int mm : candidates) {
+                    if (mm * ppm >= 28.0) {
+                        return mm;
+                    }
+                }
+                return 1000;
+            }
+
+            private void drawGuides(Graphics2D g2) {
+                JViewport viewport = getViewport();
+                int viewX = viewport != null ? viewport.getViewPosition().x : 0;
+                int viewY = viewport != null ? viewport.getViewPosition().y : 0;
+
+                for (int i = 0; i < verticalGuidesMm.size(); i++) {
+                    double xMm = verticalGuidesMm.get(i);
+                    int x = mmToXPixel(xMm);
+                    boolean selected = isGuideSelected(1, i);
+                    drawGuideLine(g2, true, x, selected);
+                    drawGuideHandle(g2, x, viewY + GUIDE_HANDLE_OFFSET_PX, selected);
+                }
+
+                for (int i = 0; i < horizontalGuidesMm.size(); i++) {
+                    double yMm = horizontalGuidesMm.get(i);
+                    int y = mmToYPixel(yMm);
+                    boolean selected = isGuideSelected(-1, i);
+                    drawGuideLine(g2, false, y, selected);
+                    drawGuideHandle(g2, viewX + GUIDE_HANDLE_OFFSET_PX, y, selected);
+                }
+
+                if (draggedGuideOrientation > 0) {
+                    g2.setColor(new Color(220, 20, 20));
+                    int x = mmToXPixel(draggedGuideMm);
+                    g2.drawLine(x, 0, x, getHeight());
+                } else if (draggedGuideOrientation < 0) {
+                    g2.setColor(new Color(220, 20, 20));
+                    int y = mmToYPixel(draggedGuideMm);
+                    g2.drawLine(0, y, getWidth(), y);
+                }
+            }
+
+            private void drawGuideLine(Graphics2D g2, boolean vertical, int pos, boolean selected) {
+                Stroke previousStroke = g2.getStroke();
+                g2.setColor(selected ? new Color(180, 0, 0) : new Color(220, 20, 20));
+                if (selected) {
+                    g2.setStroke(new BasicStroke(2f));
+                }
+
+                if (vertical) {
+                    g2.drawLine(pos, 0, pos, getHeight());
+                } else {
+                    g2.drawLine(0, pos, getWidth(), pos);
+                }
+
+                g2.setStroke(previousStroke);
+            }
+
+            private void drawGuideHandle(Graphics2D g2, int centerX, int centerY, boolean selected) {
+                int h = GUIDE_HANDLE_SIZE_PX / 2;
+                g2.setColor(selected ? new Color(255, 230, 230) : Color.WHITE);
+                g2.fillRect(centerX - h, centerY - h, GUIDE_HANDLE_SIZE_PX, GUIDE_HANDLE_SIZE_PX);
+                g2.setColor(selected ? new Color(180, 0, 0) : new Color(220, 20, 20));
+                g2.drawRect(centerX - h, centerY - h, GUIDE_HANDLE_SIZE_PX, GUIDE_HANDLE_SIZE_PX);
+            }
+
+            private boolean isGuideSelected(int orientation, int index) {
+                return selectedGuideOrientation == orientation && selectedGuideIndex == index;
+            }
+
+            private void drawFigurePanels(Graphics2D g2) {
+                for (FigurePanelItem panel : figurePanels) {
+                    if (isPage(panel)) {
+                        drawFigurePanel(g2, panel);
+                    }
+                }
+                for (FigurePanelItem panel : figurePanels) {
+                    if (!isPage(panel)) {
+                        drawFigurePanel(g2, panel);
+                    }
+                }
+            }
+
+            private void drawPageBackgrounds(Graphics2D g2) {
+                g2.setColor(Color.WHITE);
+                for (FigurePanelItem panel : figurePanels) {
+                    if (isPage(panel)) {
+                        Rectangle bounds = panelToPixelRect(panel);
+                        g2.fillRect(bounds.x, bounds.y, bounds.width, bounds.height);
+                    }
+                }
+            }
+
+            private void drawFigurePanel(Graphics2D g2, FigurePanelItem panel) {
+                    Rectangle px = panelToPixelRect(panel);
+                    if (!isPage(panel) && panel.imageContent != null) {
+                        g2.drawImage(panel.imageContent, px.x, px.y, px.width, px.height, null);
+                    }
+                    if (!isPage(panel)) {
+                        drawAspectRatioMismatchHint(g2, panel, px);
+                        drawSourceRegionOverlay(g2, panel);
+                        drawPanelLabel(g2, panel);
+                        drawPanelScaleBar(g2, panel);
+                    }
+                    if (!previewMode && interactionMode == InteractionMode.LABEL_MOVE && activeFigurePanel == panel) {
+                        drawLabelStickPoints(g2, panel);
+                    }
+                    if (!previewMode) {
+                        Stroke previousStroke = g2.getStroke();
+                        boolean multiSelected = selectedFigurePanels.size() > 1
+                                && selectedFigurePanels.contains(panel);
+                        g2.setColor(new Color(0, 102, 255));
+                        if (multiSelected) {
+                            g2.setStroke(new BasicStroke(2f));
+                        }
+                        if (panel == selectedFigurePanel && panel.parentContainer != null) {
+                            g2.setStroke(new BasicStroke(2f));
+                        }
+                        g2.drawRect(px.x, px.y, px.width, px.height);
+                        g2.setStroke(previousStroke);
+
+                        if (hasSvgFragment(panel)) {
+                            drawSvgBadge(g2, px);
+                        }
+
+                        if (isPage(panel)) {
+                            drawPageBadge(g2, panel, px);
+                        }
+
+                        if (panel.linkGroupId > 0) {
+                            drawLinkBadge(g2, panel, px);
+                        }
+
+                        drawPanelActionHandles(g2, panel, px);
+                    }
+
+                    if (!previewMode && panel == selectedFigurePanel) {
+                        Rectangle labelBounds = getLabelBoundsPx(panel, resolveRenderedLabelFont(panel));
+                        if (labelBounds != null) {
+                            g2.setColor(new Color(230, 110, 25));
+                            g2.drawRect(labelBounds.x - 2, labelBounds.y - 2,
+                                    Math.max(1, labelBounds.width + 4), Math.max(1, labelBounds.height + 4));
+                        }
+                        if (interactionMode == InteractionMode.SCALEBAR_MOVE && activeFigurePanel == panel) {
+                            ScaleBarGeometry geometry = computeScaleBarGeometry(panel);
+                            if (geometry != null && geometry.boundsPx != null) {
+                                g2.setColor(new Color(230, 110, 25));
+                                Rectangle b = geometry.boundsPx;
+                                g2.drawRect(b.x - 2, b.y - 2, Math.max(1, b.width + 4), Math.max(1, b.height + 4));
+                            }
+                        }
+                        if (panel.parentContainer != null) {
+                            drawSplitAdjustmentHandles(g2, panel);
+                        } else {
+                            drawHandle(g2, px.x, px.y);
+                            drawHandle(g2, px.x + px.width, px.y);
+                            drawHandle(g2, px.x, px.y + px.height);
+                            drawHandle(g2, px.x + px.width, px.y + px.height);
+                        }
+                    }
+            }
+
+            private void drawSelectionMarquee(Graphics2D g2) {
+                Rectangle marquee = getMarqueeRectangle();
+                if (previewMode || interactionMode != InteractionMode.MARQUEE || marquee == null) {
+                    return;
+                }
+                g2.setColor(new Color(200, 0, 0, 35));
+                g2.fillRect(marquee.x, marquee.y, marquee.width, marquee.height);
+                Stroke previousStroke = g2.getStroke();
+                g2.setStroke(new BasicStroke(1.5f));
+                g2.setColor(new Color(200, 0, 0));
+                g2.drawRect(marquee.x, marquee.y, marquee.width, marquee.height);
+                g2.setStroke(previousStroke);
+            }
+
+            private void drawNestedPanelDragPreview(Graphics2D g2) {
+                if (interactionMode != InteractionMode.NESTED_PANEL_DRAG || !nestedDragStarted
+                        || activeFigurePanel == null || nestedDragCurrentPointPx == null) {
+                    return;
+                }
+                Rectangle sourceBounds = panelToPixelRect(activeFigurePanel);
+                double scale = Math.min(0.65,
+                        Math.min(140.0 / Math.max(1, sourceBounds.width), 100.0 / Math.max(1, sourceBounds.height)));
+                int width = Math.max(1, (int) Math.round(sourceBounds.width * scale));
+                int height = Math.max(1, (int) Math.round(sourceBounds.height * scale));
+                int x = nestedDragCurrentPointPx.x - width / 2;
+                int y = nestedDragCurrentPointPx.y - height / 2;
+
+                if (activeFigurePanel.imageContent != null) {
+                    g2.drawImage(activeFigurePanel.imageContent, x, y, width, height, null);
+                } else {
+                    g2.setColor(new Color(235, 240, 255));
+                    g2.fillRect(x, y, width, height);
+                }
+                Stroke previousStroke = g2.getStroke();
+                g2.setStroke(new BasicStroke(2f));
+                g2.setColor(new Color(0, 102, 255));
+                g2.drawRect(x, y, width, height);
+                g2.setStroke(previousStroke);
+            }
+
+            private void finishNestedPanelDrag(Point releasePoint) {
+                FigurePanelItem source = activeFigurePanel;
+                if (!nestedDragStarted || source == null || source.parentContainer == null || releasePoint == null) {
+                    return;
+                }
+                double xMm = xPixelToMm(releasePoint.x);
+                double yMm = yPixelToMm(releasePoint.y);
+                FigurePanelItem dropPanel = findFigurePanelAt(xMm, yMm);
+
+                if (dropPanel == null) {
+                    FigurePanelItem copy = new FigurePanelItem(
+                            Math.max(0.0, xMm - source.widthMm / 2.0),
+                            Math.max(0.0, yMm - source.heightMm / 2.0),
+                            source.widthMm,
+                            source.heightMm,
+                            allocatePanelInternalImageId());
+                    applyPanelContentState(copy, capturePanelContentState(source), true);
+                    copy.labelText = source.labelText;
+                    copy.labelOffsetXmm = source.labelOffsetXmm;
+                    copy.labelOffsetYmm = source.labelOffsetYmm;
+                    copy.labelFontName = source.labelFontName;
+                    copy.labelFontStyle = source.labelFontStyle;
+                    copy.labelFontSize = source.labelFontSize;
+                    copy.labelColorHex = source.labelColorHex;
+                    copy.imageContent = duplicateBufferedImage(source.imageContent);
+                    figurePanels.add(copy);
+                    setSelectedFigurePanel(copy);
+                    return;
+                }
+
+                if (dropPanel == source || dropPanel.parentContainer == null || !dropPanel.childPanels.isEmpty()) {
+                    return;
+                }
+                PanelContentState sourceState = capturePanelContentState(source);
+                PanelContentState targetState = capturePanelContentState(dropPanel);
+                applyPanelContentState(source, targetState, true);
+                applyPanelContentState(dropPanel, sourceState, true);
+                notifySelectionChanged();
+                repaint();
+                if (nestedPanelDropListener != null) {
+                    nestedPanelDropListener.nestedPanelsSwapped(source.internalImageId, dropPanel.internalImageId);
+                }
+            }
+
+            private PanelContentState capturePanelContentState(FigurePanelItem panel) {
+                return new PanelContentState(
+                        panel.typeName,
+                        panel.dataSource,
+                        panel.sourceRectCoords,
+                        panel.imageData == null ? new DataSource() : panel.imageData.clone(),
+                        new LinkedHashMap<>(panel.customProperties),
+                        panel.imageContent,
+                        panel.svgFragment,
+                        panel.renderedImageWidthPx,
+                        panel.renderedImageHeightPx);
+            }
+
+            private void applyPanelContentState(FigurePanelItem panel, PanelContentState state,
+                    boolean fitSourceRectToPanel) {
+                if (panel == null || state == null) {
+                    return;
+                }
+                panel.typeName = state.typeName;
+                panel.dataSource = state.dataSource;
+                panel.sourceRectCoords = state.sourceRectCoords;
+                panel.sourceRectPanelWidthMm = fitSourceRectToPanel && state.sourceRectCoords != null
+                        ? panel.widthMm : Double.NaN;
+                panel.sourceRectPanelHeightMm = fitSourceRectToPanel && state.sourceRectCoords != null
+                        ? panel.heightMm : Double.NaN;
+                panel.imageData = state.imageData == null ? new DataSource() : state.imageData.clone();
+                panel.customProperties = new LinkedHashMap<>(state.customProperties);
+                panel.imageContent = state.imageContent;
+                panel.svgFragment = state.svgFragment;
+                panel.renderedImageWidthPx = state.renderedImageWidthPx;
+                panel.renderedImageHeightPx = state.renderedImageHeightPx;
+            }
+
+            private Rectangle getMarqueeRectangle() {
+                if (marqueeStartPointPx == null || marqueeCurrentPointPx == null) {
+                    return null;
+                }
+                int left = Math.min(marqueeStartPointPx.x, marqueeCurrentPointPx.x);
+                int top = Math.min(marqueeStartPointPx.y, marqueeCurrentPointPx.y);
+                int width = Math.abs(marqueeCurrentPointPx.x - marqueeStartPointPx.x);
+                int height = Math.abs(marqueeCurrentPointPx.y - marqueeStartPointPx.y);
+                return new Rectangle(left, top, width, height);
+            }
+
+            private void finishMarqueeSelection(Point releasePoint) {
+                if (marqueeStartPointPx == null || releasePoint == null) {
+                    return;
+                }
+                marqueeCurrentPointPx = releasePoint;
+                Rectangle marquee = getMarqueeRectangle();
+                if (marquee == null) {
+                    return;
+                }
+                if (Math.hypot(marquee.width, marquee.height) < DRAW_CREATE_THRESHOLD_PX) {
+                    if (!isPage(marqueeClickPanel)) {
+                        toggleFigurePanelSelection(marqueeClickPanel);
+                    }
+                    return;
+                }
+
+                FigurePanelItem lastAdded = null;
+                for (FigurePanelItem panel : figurePanels) {
+                    if (isPage(panel)) {
+                        continue;
+                    }
+                    Rectangle bounds = panelToPixelRect(panel);
+                    boolean touches = marquee.x <= bounds.x + bounds.width
+                            && marquee.x + marquee.width >= bounds.x
+                            && marquee.y <= bounds.y + bounds.height
+                            && marquee.y + marquee.height >= bounds.y;
+                    if (touches) {
+                        selectedFigurePanels.add(panel);
+                        lastAdded = panel;
+                    }
+                }
+                if (lastAdded != null) {
+                    selectedFigurePanel = lastAdded;
+                    clearGuideSelectionInternal();
+                    if (previewMode) {
+                        setPreviewMode(false);
+                    }
+                }
+                notifySelectionChanged();
+                repaint();
+            }
+
+            private boolean hasSvgFragment(FigurePanelItem panel) {
+                return panel != null && panel.svgFragment != null && !panel.svgFragment.trim().isEmpty();
+            }
+
+            private void drawSvgBadge(Graphics2D g2, Rectangle panelBounds) {
+                if (panelBounds == null) {
+                    return;
+                }
+
+                Graphics2D badgeG = (Graphics2D) g2.create();
+                String text = "svg";
+                Font badgeFont = new Font("SansSerif", Font.BOLD, 9);
+                badgeG.setFont(badgeFont);
+                FontMetrics fm = badgeG.getFontMetrics();
+
+                int padX = 4;
+                int padY = 2;
+                int badgeW = fm.stringWidth(text) + padX * 2;
+                int badgeH = fm.getAscent() + fm.getDescent() + padY * 2;
+                int x = panelBounds.x + panelBounds.width - badgeW - 4;
+                int y = panelBounds.y + 4;
+
+                badgeG.setColor(new Color(0x00, 0xB9, 0x13));
+                badgeG.fillRoundRect(x, y, badgeW, badgeH, 6, 6);
+                badgeG.setColor(Color.WHITE);
+                int baseline = y + padY + fm.getAscent();
+                badgeG.drawString(text, x + padX, baseline);
+                badgeG.dispose();
+            }
+
+            private void drawPageBadge(Graphics2D g2, FigurePanelItem panel, Rectangle panelBounds) {
+                Rectangle badge = getPageBadgeBounds(panel, panelBounds);
+                String text = getPageBadgeText(panel);
+                Graphics2D badgeG = (Graphics2D) g2.create();
+                Font font = new Font("SansSerif", Font.BOLD, 9);
+                badgeG.setFont(font);
+                badgeG.setColor(new Color(0, 102, 255));
+                badgeG.fillRoundRect(badge.x, badge.y, badge.width, badge.height, 6, 6);
+                badgeG.setColor(Color.WHITE);
+                FontMetrics metrics = badgeG.getFontMetrics();
+                badgeG.drawString(text, badge.x + 4, badge.y + 2 + metrics.getAscent());
+                badgeG.dispose();
+            }
+
+            private void drawLinkBadge(Graphics2D g2, FigurePanelItem panel, Rectangle panelBounds) {
+                Graphics2D badgeG = (Graphics2D) g2.create();
+                String text = Integer.toString(panel.linkGroupId);
+                Font font = new Font("SansSerif", Font.BOLD, 10);
+                badgeG.setFont(font);
+                FontMetrics metrics = badgeG.getFontMetrics();
+                int padX = 4;
+                int padY = 2;
+                int iconWidth = 14;
+                int iconGap = 3;
+                int width = iconWidth + iconGap + metrics.stringWidth(text) + padX * 2;
+                int height = metrics.getAscent() + metrics.getDescent() + padY * 2;
+                int x = panelBounds.x + panelBounds.width - width - 4;
+                int y = panelBounds.y + 4 + (hasSvgFragment(panel) ? height + 3 : 0);
+                badgeG.setColor(new Color(255, 215, 0));
+                badgeG.fillRoundRect(x, y, width, height, 6, 6);
+                badgeG.setColor(Color.BLACK);
+                Stroke previousStroke = badgeG.getStroke();
+                badgeG.setStroke(new BasicStroke(1.4f));
+                Graphics2D iconG = (Graphics2D) badgeG.create();
+                iconG.translate(x + padX + iconWidth / 2.0, y + height / 2.0);
+                iconG.rotate(-Math.PI / 4.0);
+                iconG.drawRoundRect(-7, -4, 9, 6, 5, 5);
+                iconG.drawRoundRect(-2, -2, 9, 6, 5, 5);
+                iconG.dispose();
+                badgeG.setStroke(previousStroke);
+                badgeG.drawString(text, x + padX + iconWidth + iconGap,
+                        y + padY + metrics.getAscent());
+                badgeG.dispose();
+            }
+
+            private String getPageBadgeText(FigurePanelItem page) {
+                String title = page.customProperties.get(PageContentProvider.TITLE_KEY);
+                if (title != null && !title.trim().isEmpty()) {
+                    return title.trim();
+                }
+                int number = 0;
+                for (FigurePanelItem panel : figurePanels) {
+                    if (isPage(panel)) {
+                        number++;
+                    }
+                    if (panel == page) {
+                        break;
+                    }
+                }
+                return "page_" + Math.max(1, number);
+            }
+
+            private Rectangle getPageBadgeBounds(FigurePanelItem page, Rectangle panelBounds) {
+                Font font = new Font("SansSerif", Font.BOLD, 9);
+                FontMetrics metrics = getFontMetrics(font);
+                String text = getPageBadgeText(page);
+                int width = metrics.stringWidth(text) + 8;
+                int height = metrics.getAscent() + metrics.getDescent() + 4;
+                return new Rectangle(panelBounds.x, panelBounds.y - height, width, height);
+            }
+
+            private boolean isPage(FigurePanelItem panel) {
+                return panel != null && PAGE_ITEM_TYPE.equals(panel.typeName);
+            }
+
+            private boolean hasPages() {
+                for (FigurePanelItem panel : figurePanels) {
+                    if (isPage(panel)) {
+                        return true;
+                    }
+                }
+                return false;
+            }
+
+            private void drawPanelLabel(Graphics2D g2, FigurePanelItem panel) {
+                if (panel == null || !panel.childPanels.isEmpty()
+                        || panel.labelText == null || panel.labelText.trim().isEmpty()) {
+                    return;
+                }
+
+                Font font = resolveRenderedLabelFont(panel);
+                Rectangle labelBounds = getLabelBoundsPx(panel, font);
+                if (labelBounds == null) {
+                    return;
+                }
+
+                Graphics2D textG = (Graphics2D) g2.create();
+                textG.setFont(font);
+                textG.setColor(resolveLabelColor(panel));
+                FontMetrics fm = textG.getFontMetrics();
+                int baseline = labelBounds.y + fm.getAscent();
+                textG.drawString(panel.labelText, labelBounds.x, baseline);
+                textG.dispose();
+            }
+
+            private void drawPanelScaleBar(Graphics2D g2, FigurePanelItem panel) {
+                ScaleBarGeometry geometry = computeScaleBarGeometry(panel);
+                if (geometry == null || geometry.boundsPx == null) {
+                    return;
+                }
+
+                Graphics2D barG = (Graphics2D) g2.create();
+                barG.setColor(resolveScaleBarColor(panel));
+                Rectangle bounds = geometry.boundsPx;
+                barG.fillRect(bounds.x, bounds.y, Math.max(1, bounds.width), Math.max(1, bounds.height));
+                barG.dispose();
+            }
+
+            private Color resolveScaleBarColor(FigurePanelItem panel) {
+                Color fallback = Toolbar.getForegroundColor();
+                if (fallback == null) {
+                    fallback = Color.BLACK;
+                }
+
+                if (panel == null || panel.customProperties == null) {
+                    return fallback;
+                }
+
+                String rawHex = panel.customProperties.get(SCALEBAR_COLOR_PROPERTY_KEY);
+                if (rawHex == null || rawHex.trim().isEmpty()) {
+                    panel.customProperties.put(SCALEBAR_COLOR_PROPERTY_KEY, toHexColor(fallback));
+                    return fallback;
+                }
+
+                try {
+                    return Color.decode(rawHex.trim());
+                } catch (NumberFormatException ex) {
+                    panel.customProperties.put(SCALEBAR_COLOR_PROPERTY_KEY, toHexColor(fallback));
+                    return fallback;
+                }
+            }
+
+            private void drawAspectRatioMismatchHint(Graphics2D g2, FigurePanelItem panel, Rectangle px) {
+                if (!shouldShowAspectRatioMismatchHint(panel, px)) {
+                    return;
+                }
+
+                Graphics2D crossG = (Graphics2D) g2.create();
+                Stroke previous = crossG.getStroke();
+                crossG.setColor(new Color(220, 20, 20, 200));
+                crossG.setStroke(new BasicStroke(2f));
+                crossG.drawLine(px.x, px.y, px.x + px.width, px.y + px.height);
+                crossG.drawLine(px.x + px.width, px.y, px.x, px.y + px.height);
+                crossG.setStroke(previous);
+                crossG.dispose();
+            }
+
+            private boolean shouldShowAspectRatioMismatchHint(FigurePanelItem panel, Rectangle px) {
+                if (panel == null || panel.imageContent == null || px == null) {
+                    return false;
+                }
+                if (panel.renderedImageWidthPx <= 0 || panel.renderedImageHeightPx <= 0) {
+                    return false;
+                }
+
+                double renderedAspect = panel.renderedImageWidthPx / (double) panel.renderedImageHeightPx;
+                double panelAspect = panel.widthMm / Math.max(1e-9, panel.heightMm);
+                double relativeDelta = Math.abs(renderedAspect - panelAspect)
+                        / Math.max(1e-9, Math.max(renderedAspect, panelAspect));
+                return relativeDelta > 0.005;
+            }
+
+            private void drawLabelStickPoints(Graphics2D g2, FigurePanelItem panel) {
+                if (panel == null) {
+                    return;
+                }
+
+                double[] labelSizeMm = measureLabelSizeMm(panel);
+                List<SnapPosition> stickPoints = collectPreferredLabelPositions(panel, labelSizeMm[0], labelSizeMm[1]);
+                if (stickPoints.isEmpty()) {
+                    return;
+                }
+
+                Graphics2D pointsG = (Graphics2D) g2.create();
+                int radiusPx = 4;
+                for (SnapPosition stick : stickPoints) {
+                    int cx = mmToXPixel(panel.xMm + stick.xMm);
+                    int cy = mmToYPixel(panel.yMm + stick.yMm);
+                    pointsG.setColor(new Color(255, 140, 0, 120));
+                    pointsG.fillOval(cx - radiusPx, cy - radiusPx, radiusPx * 2, radiusPx * 2);
+                    pointsG.setColor(new Color(255, 140, 0));
+                    pointsG.drawOval(cx - radiusPx, cy - radiusPx, radiusPx * 2, radiusPx * 2);
+                }
+                pointsG.dispose();
+            }
+
+            private double[] measureLabelSizeMm(FigurePanelItem panel) {
+                if (panel == null || panel.labelText == null || panel.labelText.trim().isEmpty()) {
+                    return new double[] { 0.0, 0.0 };
+                }
+
+                FontMetrics fm = getFontMetrics(resolveRenderedLabelFont(panel));
+                if (fm == null) {
+                    return new double[] { 0.0, 0.0 };
+                }
+
+                double pixelsPerMm = Math.max(1e-9, getPixelsPerMm());
+                double widthMm = Math.max(0.0, fm.stringWidth(panel.labelText) / pixelsPerMm);
+                double heightMm = Math.max(0.0, fm.getHeight() / pixelsPerMm);
+                return new double[] { widthMm, heightMm };
+            }
+
+            private Font resolveLabelFont(FigurePanelItem panel) {
+                if (panel != null && panel.labelFontName != null && !panel.labelFontName.trim().isEmpty()) {
+                    int safeStyle = panel.labelFontStyle;
+                    int safeSize = Math.max(6, panel.labelFontSize);
+                    try {
+                        return new Font(panel.labelFontName, safeStyle, safeSize);
+                    } catch (Throwable ignored) {
+                        // Fall back to current Text tool font.
+                    }
+                }
+                return resolveCurrentTextToolFont();
+            }
+
+            private Font resolveRenderedLabelFont(FigurePanelItem panel) {
+                Font base = resolveLabelFont(panel);
+                float scaledSize = (float) Math.max(1.0, base.getSize2D() * zoom);
+                return base.deriveFont(scaledSize);
+            }
+
+            private Color resolveLabelColor(FigurePanelItem panel) {
+                if (panel != null) {
+                    Color stored = parseHexColor(panel.labelColorHex);
+                    if (stored != null) {
+                        return stored;
+                    }
+                }
+                return Color.BLACK;
+            }
+
+            private Color parseHexColor(String rawHex) {
+                if (rawHex == null || rawHex.trim().isEmpty()) {
+                    return null;
+                }
+                String candidate = rawHex.trim();
+                if (!candidate.startsWith("#")) {
+                    candidate = "#" + candidate;
+                }
+                try {
+                    return Color.decode(candidate);
+                } catch (NumberFormatException ignored) {
+                    return null;
+                }
+            }
+
+            private Font resolveCurrentTextToolFont() {
+                try {
+                    Class<?> textRoiClass = TextRoi.class;
+                    String name = (String) textRoiClass.getMethod("getFont").invoke(null);
+                    Number styleValue = (Number) textRoiClass.getMethod("getStyle").invoke(null);
+                    Number sizeValue = (Number) textRoiClass.getMethod("getSize").invoke(null);
+                    int style = styleValue == null ? Font.PLAIN : styleValue.intValue();
+                    int size = Math.max(6, sizeValue == null ? 12 : sizeValue.intValue());
+                    if (name == null || name.trim().isEmpty()) {
+                        name = "SansSerif";
+                    }
+                    return new Font(name, style, size);
+                } catch (Throwable ignored) {
+                    return new Font("SansSerif", Font.PLAIN, 12);
+                }
+            }
+
+            private Color resolveCurrentTextToolColor() {
+                try {
+                    Color color = ij.gui.Toolbar.getForegroundColor();
+                    return color == null ? Color.BLACK : color;
+                } catch (Throwable ignored) {
+                    return Color.BLACK;
+                }
+            }
+
+            private void drawSplitAdjustmentHandles(Graphics2D g2, FigurePanelItem panel) {
+                List<SplitHandleHit> splitHandles = getSplitHandlesForSelectedPanel(panel);
+                for (SplitHandleHit handle : splitHandles) {
+                    g2.setColor(new Color(255, 255, 255));
+                    g2.fillOval(handle.centerXpx - SPLIT_HANDLE_RADIUS_PX,
+                            handle.centerYpx - SPLIT_HANDLE_RADIUS_PX,
+                            SPLIT_HANDLE_RADIUS_PX * 2,
+                            SPLIT_HANDLE_RADIUS_PX * 2);
+                    g2.setColor(new Color(230, 110, 25));
+                    g2.drawOval(handle.centerXpx - SPLIT_HANDLE_RADIUS_PX,
+                            handle.centerYpx - SPLIT_HANDLE_RADIUS_PX,
+                            SPLIT_HANDLE_RADIUS_PX * 2,
+                            SPLIT_HANDLE_RADIUS_PX * 2);
+                }
+            }
+
+            private void drawHandle(Graphics2D g2, int centerX, int centerY) {
+                int h = HANDLE_SIZE_PX / 2;
+                g2.setColor(Color.WHITE);
+                g2.fillRect(centerX - h, centerY - h, HANDLE_SIZE_PX, HANDLE_SIZE_PX);
+                g2.setColor(new Color(0, 102, 255));
+                g2.drawRect(centerX - h, centerY - h, HANDLE_SIZE_PX, HANDLE_SIZE_PX);
+            }
+
+            private void drawPanelActionHandles(Graphics2D g2, FigurePanelItem panel, Rectangle panelRectPx) {
+                for (PanelActionHandle handle : getPanelActionHandles(panel, panelRectPx)) {
+                    if (handle.handleType == PanelActionHandleType.SELECT_PANEL) {
+                        if (isPage(panel)) {
+                            continue;
+                        }
+                        g2.setColor(new Color(0, 102, 255));
+                        g2.fillRect(handle.boundsPx.x, handle.boundsPx.y, handle.boundsPx.width, handle.boundsPx.height);
+                        g2.setColor(Color.WHITE);
+                        g2.drawRect(handle.boundsPx.x, handle.boundsPx.y, handle.boundsPx.width, handle.boundsPx.height);
+                    }
+                }
+            }
+
+            private void updatePreferredSize() {
+                int pxSize = (int) Math.max(2000,
+                        Math.min(Integer.MAX_VALUE / 4, Math.round(WORLD_SIZE_MM * BASE_PIXELS_PER_MM * zoom)));
+                setPreferredSize(new Dimension(pxSize, pxSize));
+            }
+
+            private JViewport getViewport() {
+                return (JViewport) SwingUtilities.getAncestorOfClass(JViewport.class, this);
+            }
+
+            private int getOriginXPixel() {
+                return getPreferredSize().width / 2;
+            }
+
+            private int getOriginYPixel() {
+                return getPreferredSize().height / 2;
+            }
+
+            private int mmToXPixel(double mm) {
+                return (int) Math.round(getOriginXPixel() + mm * getPixelsPerMm());
+            }
+
+            private int mmToYPixel(double mm) {
+                return (int) Math.round(getOriginYPixel() + mm * getPixelsPerMm());
+            }
+
+            private double xPixelToMm(int xPixel) {
+                return (xPixel - getOriginXPixel()) / getPixelsPerMm();
+            }
+
+            private double yPixelToMm(int yPixel) {
+                return (yPixel - getOriginYPixel()) / getPixelsPerMm();
+            }
+
+            private Point getCenteredViewPositionForMm(double xMm, double yMm, JViewport viewport) {
+                Dimension extent = viewport.getExtentSize();
+                int x = mmToXPixel(xMm) - extent.width / 2;
+                int y = mmToYPixel(yMm) - extent.height / 2;
+                return clampToViewport(new Point(x, y), viewport);
+            }
+
+            private void fitAllFigurePanelsInViewport(JViewport viewport) {
+                if (viewport == null || figurePanels.isEmpty()) {
+                    setZoom(1.0, null);
+                    if (viewport != null) {
+                        viewport.setViewPosition(getCenteredViewPositionForMm(0.0, 0.0, viewport));
+                    }
+                    return;
+                }
+
+                double minXmm = Double.POSITIVE_INFINITY;
+                double minYmm = Double.POSITIVE_INFINITY;
+                double maxXmm = Double.NEGATIVE_INFINITY;
+                double maxYmm = Double.NEGATIVE_INFINITY;
+                for (FigurePanelItem panel : figurePanels) {
+                    if (panel == null) {
+                        continue;
+                    }
+                    minXmm = Math.min(minXmm, panel.xMm);
+                    minYmm = Math.min(minYmm, panel.yMm);
+                    maxXmm = Math.max(maxXmm, panel.xMm + panel.widthMm);
+                    maxYmm = Math.max(maxYmm, panel.yMm + panel.heightMm);
+                }
+
+                if (!Double.isFinite(minXmm) || !Double.isFinite(minYmm)
+                        || !Double.isFinite(maxXmm) || !Double.isFinite(maxYmm)) {
+                    return;
+                }
+
+                Dimension extent = viewport.getExtentSize();
+                int paddingPx = 32;
+                double availableWidthPx = Math.max(1.0, extent.width - 2.0 * paddingPx);
+                double availableHeightPx = Math.max(1.0, extent.height - 2.0 * paddingPx);
+                double boundsWidthMm = Math.max(MIN_PANEL_SIZE_MM, maxXmm - minXmm);
+                double boundsHeightMm = Math.max(MIN_PANEL_SIZE_MM, maxYmm - minYmm);
+                double fitZoom = Math.min(
+                        availableWidthPx / (boundsWidthMm * BASE_PIXELS_PER_MM),
+                        availableHeightPx / (boundsHeightMm * BASE_PIXELS_PER_MM));
+
+                double centerXmm = (minXmm + maxXmm) * 0.5;
+                double centerYmm = (minYmm + maxYmm) * 0.5;
+                setZoom(fitZoom, null);
+                viewport.setViewPosition(getCenteredViewPositionForMm(centerXmm, centerYmm, viewport));
+            }
+
+            private Point clampToViewport(Point target, JViewport viewport) {
+                Dimension extent = viewport.getExtentSize();
+                Dimension content = getPreferredSize();
+                int maxX = Math.max(0, content.width - extent.width);
+                int maxY = Math.max(0, content.height - extent.height);
+                int x = Math.max(0, Math.min(maxX, target.x));
+                int y = Math.max(0, Math.min(maxY, target.y));
+                return new Point(x, y);
+            }
+
+            private Point clampViewPosition(Point target, JViewport viewport) {
+                return clampToViewport(target, viewport);
+            }
+
+            private Rectangle panelToPixelRect(FigurePanelItem panel) {
+                int x1 = mmToXPixel(panel.xMm);
+                int y1 = mmToYPixel(panel.yMm);
+                int x2 = mmToXPixel(panel.xMm + panel.widthMm);
+                int y2 = mmToYPixel(panel.yMm + panel.heightMm);
+
+                int left = Math.min(x1, x2);
+                int top = Math.min(y1, y2);
+                int width = Math.max(1, Math.abs(x2 - x1));
+                int height = Math.max(1, Math.abs(y2 - y1));
+                return new Rectangle(left, top, width, height);
+            }
+
+            private FigurePanelItem findFigurePanelAt(double xMm, double yMm) {
+                for (int i = figurePanels.size() - 1; i >= 0; i--) {
+                    FigurePanelItem panel = figurePanels.get(i);
+                    if (isPage(panel)) {
+                        continue;
+                    }
+                    if (xMm >= panel.xMm && xMm <= panel.xMm + panel.widthMm
+                            && yMm >= panel.yMm && yMm <= panel.yMm + panel.heightMm) {
+                        return panel;
+                    }
+                }
+                for (int i = figurePanels.size() - 1; i >= 0; i--) {
+                    FigurePanelItem panel = figurePanels.get(i);
+                    if (isPage(panel)
+                            && xMm >= panel.xMm && xMm <= panel.xMm + panel.widthMm
+                            && yMm >= panel.yMm && yMm <= panel.yMm + panel.heightMm) {
+                        return panel;
+                    }
+                }
                 return null;
             }
 
-            FigurePanelItem selectedChild = container.childPanels.get(childIndex);
-            FigurePanelItem previousSibling = childIndex > 0 ? container.childPanels.get(childIndex - 1) : null;
-            FigurePanelItem nextSibling = childIndex < container.childPanels.size() - 1
-                    ? container.childPanels.get(childIndex + 1)
-                    : null;
+            private boolean selectDroppableFigurePanelAtCanvasPoint(Point canvasPoint) {
+                if (canvasPoint == null) {
+                    return false;
+                }
 
-            if (previousSibling == null) {
-                return nextSibling;
+                double xMm = xPixelToMm(canvasPoint.x);
+                double yMm = yPixelToMm(canvasPoint.y);
+                FigurePanelItem hitPanel = findFigurePanelAt(xMm, yMm);
+                // Pages are canvas backgrounds, not content drop targets. Returning false
+                // delegates the payload to the canvas-level drop workflow.
+                if (hitPanel == null || isPage(hitPanel) || !hitPanel.childPanels.isEmpty()) {
+                    return false;
+                }
+
+                setSelectedFigurePanel(hitPanel);
+                return true;
             }
-            if (nextSibling == null) {
-                return previousSibling;
+
+            private LabelHit findLabelHit(Point canvasPoint) {
+                if (canvasPoint == null || previewMode) {
+                    return null;
+                }
+
+                for (int i = figurePanels.size() - 1; i >= 0; i--) {
+                    FigurePanelItem panel = figurePanels.get(i);
+                    if (panel == null || !panel.childPanels.isEmpty()) {
+                        continue;
+                    }
+                    Rectangle labelBounds = getLabelBoundsPx(panel, resolveRenderedLabelFont(panel));
+                    if (labelBounds != null && labelBounds.contains(canvasPoint)) {
+                        return new LabelHit(panel);
+                    }
+                }
+                return null;
             }
 
-            double selectedCenter = container.splitOrientation == SplitOrientation.VERTICAL
-                    ? selectedChild.xMm + selectedChild.widthMm * 0.5
-                    : selectedChild.yMm + selectedChild.heightMm * 0.5;
-            double previousCenter = container.splitOrientation == SplitOrientation.VERTICAL
-                    ? previousSibling.xMm + previousSibling.widthMm * 0.5
-                    : previousSibling.yMm + previousSibling.heightMm * 0.5;
-            double nextCenter = container.splitOrientation == SplitOrientation.VERTICAL
-                    ? nextSibling.xMm + nextSibling.widthMm * 0.5
-                    : nextSibling.yMm + nextSibling.heightMm * 0.5;
+            private ScaleBarHit findScaleBarHit(Point canvasPoint) {
+                if (canvasPoint == null || previewMode) {
+                    return null;
+                }
 
-            double previousDistance = Math.abs(selectedCenter - previousCenter);
-            double nextDistance = Math.abs(nextCenter - selectedCenter);
-            return previousDistance <= nextDistance ? previousSibling : nextSibling;
-        }
-
-        private void setSelectedFigurePanelType(String typeName) {
-            if (selectedFigurePanel == null) {
-                return;
+                for (int i = figurePanels.size() - 1; i >= 0; i--) {
+                    FigurePanelItem panel = figurePanels.get(i);
+                    ScaleBarGeometry geometry = computeScaleBarGeometry(panel);
+                    if (geometry != null && geometry.boundsPx != null && geometry.boundsPx.contains(canvasPoint)) {
+                        return new ScaleBarHit(panel, geometry);
+                    }
+                }
+                return null;
             }
-            boolean typeChanged = selectedFigurePanel.typeName == null
-                    ? typeName != null
-                    : !selectedFigurePanel.typeName.equals(typeName);
-            if (typeChanged
-                    && !canChangeSelectedFigurePanelType()) {
+
+            private Rectangle getLabelBoundsPx(FigurePanelItem panel, Font font) {
+                if (panel == null || !panel.childPanels.isEmpty()
+                        || panel.labelText == null || panel.labelText.trim().isEmpty() || font == null) {
+                    return null;
+                }
+
+                FontMetrics fm = getFontMetrics(font);
+                if (fm == null) {
+                    return null;
+                }
+
+                int x = mmToXPixel(panel.xMm + panel.labelOffsetXmm);
+                int yTop = mmToYPixel(panel.yMm + panel.labelOffsetYmm);
+                int width = Math.max(1, fm.stringWidth(panel.labelText));
+                int height = Math.max(1, fm.getHeight());
+                return new Rectangle(x, yTop, width, height);
+            }
+
+            private ScaleBarGeometry computeScaleBarGeometry(FigurePanelItem panel) {
+                if (panel == null || !isFigureJPanel(panel) || !panel.childPanels.isEmpty()) {
+                    return null;
+                }
+
+                double scaleBarValue = resolveScaleBarValue(panel);
+                if (!Double.isFinite(scaleBarValue) || scaleBarValue <= 0.0) {
+                    return null;
+                }
+
+                int renderedWidthPx = resolveRenderedPanelWidthPx(panel);
+                if (renderedWidthPx <= 0) {
+                    return null;
+                }
+
+                String unitLabel = resolveScaleBarUnitLabel(panel);
+                double pixelWidth = resolveScaleBarPixelWidth(panel, unitLabel);
+                int barWidthPx = "px".equals(unitLabel)
+                        ? (int) Math.round(scaleBarValue)
+                        : (int) Math.round(scaleBarValue / Math.max(1e-9, pixelWidth));
+                int maxWidthPx = Math.max(1, (int) Math.floor(renderedWidthPx * (2.0 / 3.0)));
+                barWidthPx = Math.max(1, Math.min(maxWidthPx, barWidthPx));
+
+                double barWidthMm = panel.widthMm * (barWidthPx / (double) renderedWidthPx);
+                double marginMm = Math.max(0.0, labelCornerSnapThresholdMm);
+                double barHeightMm = Math.max(0.05, 2.0 * marginMm);
+
+                double baseXmm = Math.max(0.0, panel.widthMm - marginMm - barWidthMm);
+                double baseYmm = Math.max(0.0, panel.heightMm - marginMm - barHeightMm);
+
+                    double storedOffsetXmm = parseDoubleSafe(
+                        panel.customProperties.get(SCALEBAR_OFFSET_X_PROPERTY_KEY), 0.0);
+                    double storedOffsetYmm = parseDoubleSafe(
+                        panel.customProperties.get(SCALEBAR_OFFSET_Y_PROPERTY_KEY), 0.0);
+
+                double maxXmm = Math.max(0.0, panel.widthMm - barWidthMm);
+                double maxYmm = Math.max(0.0, panel.heightMm - barHeightMm);
+                double xMm = Math.max(0.0, Math.min(maxXmm, baseXmm + storedOffsetXmm));
+                double yMm = Math.max(0.0, Math.min(maxYmm, baseYmm + storedOffsetYmm));
+
+                int xPx1 = mmToXPixel(panel.xMm + xMm);
+                int yPx1 = mmToYPixel(panel.yMm + yMm);
+                int xPx2 = mmToXPixel(panel.xMm + xMm + barWidthMm);
+                int yPx2 = mmToYPixel(panel.yMm + yMm + barHeightMm);
+                Rectangle bounds = new Rectangle(
+                        Math.min(xPx1, xPx2),
+                        Math.min(yPx1, yPx2),
+                        Math.max(1, Math.abs(xPx2 - xPx1)),
+                        Math.max(1, Math.abs(yPx2 - yPx1)));
+
+                return new ScaleBarGeometry(xMm, yMm, barWidthMm, barHeightMm, baseXmm, baseYmm, bounds);
+            }
+
+            private void updateScaleBarOffsetForDrag(FigurePanelItem panel, double candidateXmm, double candidateYmm) {
+                ScaleBarGeometry geometry = computeScaleBarGeometry(panel);
+                if (geometry == null) {
+                    return;
+                }
+
+                double maxXmm = Math.max(0.0, panel.widthMm - geometry.widthMm);
+                double maxYmm = Math.max(0.0, panel.heightMm - geometry.heightMm);
+                double xMm = Math.max(0.0, Math.min(maxXmm, candidateXmm));
+                double yMm = Math.max(0.0, Math.min(maxYmm, candidateYmm));
+
+                double offsetXmm = xMm - geometry.baseXmm;
+                double offsetYmm = yMm - geometry.baseYmm;
+                panel.customProperties.put(SCALEBAR_OFFSET_X_PROPERTY_KEY, Double.toString(offsetXmm));
+                panel.customProperties.put(SCALEBAR_OFFSET_Y_PROPERTY_KEY, Double.toString(offsetYmm));
+            }
+
+            private boolean isFigureJPanel(FigurePanelItem panel) {
+                if (panel == null || panel.typeName == null) {
+                    return false;
+                }
+                return FIGUREJ_PANEL_TYPE.equalsIgnoreCase(panel.typeName.trim());
+            }
+
+            private String resolveScaleBarUnitLabel(FigurePanelItem panel) {
+                if (panel == null || panel.imageData == null) {
+                    return "px";
+                }
+                String unit = panel.imageData.getUnit();
+                if (unit == null || unit.trim().isEmpty()) {
+                    return "px";
+                }
+                String normalized = unit.trim();
+                if ("pixel".equalsIgnoreCase(normalized)
+                        || "pixels".equalsIgnoreCase(normalized)
+                        || "px".equalsIgnoreCase(normalized)) {
+                    return "px";
+                }
+                return normalized;
+            }
+
+            private double resolveScaleBarPixelWidth(FigurePanelItem panel, String unitLabel) {
+                if (panel == null || panel.imageData == null || "px".equals(unitLabel)) {
+                    return 1.0;
+                }
+                double pixelWidth = panel.imageData.getPixelWidth();
+                if (!Double.isFinite(pixelWidth) || pixelWidth <= 0.0) {
+                    return 1.0;
+                }
+                return pixelWidth;
+            }
+
+            private int resolveRenderedPanelWidthPx(FigurePanelItem panel) {
+                if (panel == null) {
+                    return 0;
+                }
+                if (panel.renderedImageWidthPx > 0) {
+                    return panel.renderedImageWidthPx;
+                }
+                if (panel.imageContent != null) {
+                    return Math.max(1, panel.imageContent.getWidth());
+                }
+                return 0;
+            }
+
+            private double resolveScaleBarValue(FigurePanelItem panel) {
+                if (panel == null || panel.customProperties == null) {
+                    return Double.NaN;
+                }
+                String raw = panel.customProperties.get(SCALEBAR_SIZE_PROPERTY_KEY);
+                if (raw == null || raw.trim().isEmpty()) {
+                    return Double.NaN;
+                }
+                return parseDoubleSafe(raw.trim(), Double.NaN);
+            }
+
+            private void clearScaleBarAttachmentOnResize(FigurePanelItem panel,
+                    double oldWidthMm,
+                    double oldHeightMm,
+                    double newWidthMm,
+                    double newHeightMm) {
+                if (!isFigureJPanel(panel) || panel.customProperties == null) {
+                    return;
+                }
+
+                double eps = 1e-6;
+                boolean resized = Math.abs(oldWidthMm - newWidthMm) > eps || Math.abs(oldHeightMm - newHeightMm) > eps;
+                if (!resized) {
+                    return;
+                }
+
+                panel.customProperties.remove(SCALEBAR_SIZE_PROPERTY_KEY);
+                panel.customProperties.remove(SCALEBAR_OFFSET_X_PROPERTY_KEY);
+                panel.customProperties.remove(SCALEBAR_OFFSET_Y_PROPERTY_KEY);
+                panel.customProperties.remove(SCALEBAR_COLOR_PROPERTY_KEY);
+            }
+
+            private double parseDoubleSafe(String raw, double fallback) {
+                if (raw == null || raw.trim().isEmpty()) {
+                    return fallback;
+                }
+                try {
+                    return Double.parseDouble(raw.trim().replace(',', '.'));
+                } catch (NumberFormatException ex) {
+                    return fallback;
+                }
+            }
+
+            private PanelActionHandleHit findPanelActionHandleHit(Point canvasPoint) {
+                if (canvasPoint == null || previewMode) {
+                    return null;
+                }
+
+                for (int i = figurePanels.size() - 1; i >= 0; i--) {
+                    FigurePanelItem panel = figurePanels.get(i);
+                    Rectangle panelRectPx = panelToPixelRect(panel);
+                    List<PanelActionHandle> handles = getPanelActionHandles(panel, panelRectPx);
+                    for (int h = handles.size() - 1; h >= 0; h--) {
+                        PanelActionHandle handle = handles.get(h);
+                        if (handle.boundsPx.contains(canvasPoint)) {
+                            return new PanelActionHandleHit(panel, handle.handleType);
+                        }
+                    }
+                }
+                return null;
+            }
+
+            private List<PanelActionHandle> getPanelActionHandles(FigurePanelItem panel, Rectangle panelRectPx) {
+                List<PanelActionHandle> handles = new ArrayList<>();
+                if (panel == null || panelRectPx == null || previewMode) {
+                    return handles;
+                }
+
+                // Action handles are reserved for top-level panels to avoid overlap with nested layouts.
+                if (panel.parentContainer != null) {
+                    return handles;
+                }
+
+                handles.add(new PanelActionHandle(
+                        PanelActionHandleType.SELECT_PANEL,
+                        isPage(panel) ? getPageBadgeBounds(panel, panelRectPx) : getSelectPanelHandleBounds(panelRectPx)));
+                return handles;
+            }
+
+            private Rectangle getSelectPanelHandleBounds(Rectangle panelRectPx) {
+                return new Rectangle(
+                        panelRectPx.x,
+                        panelRectPx.y - PANEL_ACTION_HANDLE_SIZE_PX,
+                        PANEL_ACTION_HANDLE_SIZE_PX,
+                        PANEL_ACTION_HANDLE_SIZE_PX);
+            }
+
+            private HandleHit findHandleHit(Point canvasPoint) {
+                if (selectedFigurePanel == null || canvasPoint == null) {
+                    return null;
+                }
+
+                if (selectedFigurePanel.parentContainer != null) {
+                    return null;
+                }
+
+                Rectangle px = panelToPixelRect(selectedFigurePanel);
+                if (isOnHandle(canvasPoint, px.x, px.y)) {
+                    return new HandleHit(selectedFigurePanel, HandleType.TOP_LEFT);
+                }
+                if (isOnHandle(canvasPoint, px.x + px.width, px.y)) {
+                    return new HandleHit(selectedFigurePanel, HandleType.TOP_RIGHT);
+                }
+                if (isOnHandle(canvasPoint, px.x, px.y + px.height)) {
+                    return new HandleHit(selectedFigurePanel, HandleType.BOTTOM_LEFT);
+                }
+                if (isOnHandle(canvasPoint, px.x + px.width, px.y + px.height)) {
+                    return new HandleHit(selectedFigurePanel, HandleType.BOTTOM_RIGHT);
+                }
+                return null;
+            }
+
+            private SplitHandleHit findSplitHandleHit(Point canvasPoint) {
+                if (canvasPoint == null || selectedFigurePanel == null || selectedFigurePanel.parentContainer == null) {
+                    return null;
+                }
+
+                for (SplitHandleHit handle : getSplitHandlesForSelectedPanel(selectedFigurePanel)) {
+                    int dx = canvasPoint.x - handle.centerXpx;
+                    int dy = canvasPoint.y - handle.centerYpx;
+                    int radius = SPLIT_HANDLE_RADIUS_PX + 2;
+                    if (dx * dx + dy * dy <= radius * radius) {
+                        return handle;
+                    }
+                }
+
+                return null;
+            }
+
+            private List<SplitHandleHit> getSplitHandlesForSelectedPanel(FigurePanelItem selectedPanel) {
+                List<SplitHandleHit> handles = new ArrayList<>();
+                if (selectedPanel == null || selectedPanel.parentContainer == null) {
+                    return handles;
+                }
+
+                handles.addAll(getSplitHandlesForChildPanel(selectedPanel, selectedPanel));
+
+                FigurePanelItem parentPanel = selectedPanel.parentContainer;
+                if (parentPanel.parentContainer != null) {
+                    handles.addAll(getSplitHandlesForChildPanel(parentPanel, selectedPanel));
+                }
+
+                return handles;
+            }
+
+            private List<SplitHandleHit> getSplitHandlesForChildPanel(FigurePanelItem childPanel,
+                    FigurePanelItem selectedTargetPanel) {
+                List<SplitHandleHit> handles = new ArrayList<>();
+                if (childPanel == null || childPanel.parentContainer == null) {
+                    return handles;
+                }
+
+                FigurePanelItem container = childPanel.parentContainer;
+                SplitOrientation orientation = container.splitOrientation;
+                if (orientation == null || container.childPanels.size() < 2) {
+                    return handles;
+                }
+
+                int index = container.childPanels.indexOf(childPanel);
+                if (index < 0) {
+                    return handles;
+                }
+
+                if (index > 0) {
+                    handles.add(createSplitHandle(container, selectedTargetPanel, index - 1, orientation));
+                }
+                if (index < container.childPanels.size() - 1) {
+                    handles.add(createSplitHandle(container, selectedTargetPanel, index, orientation));
+                }
+
+                return handles;
+            }
+
+            private SplitHandleHit createSplitHandle(FigurePanelItem container,
+                    FigurePanelItem targetChildPanel,
+                    int boundaryIndex,
+                    SplitOrientation orientation) {
+                FigurePanelItem leftOrTop = container.childPanels.get(boundaryIndex);
+                double boundaryCenterMm;
+                int centerX;
+                int centerY;
+
+                if (orientation == SplitOrientation.VERTICAL) {
+                    boundaryCenterMm = leftOrTop.xMm + leftOrTop.widthMm + container.splitGapMm * 0.5;
+                    centerX = mmToXPixel(boundaryCenterMm);
+                    centerY = mmToYPixel(container.yMm + container.heightMm * 0.5);
+                } else {
+                    boundaryCenterMm = leftOrTop.yMm + leftOrTop.heightMm + container.splitGapMm * 0.5;
+                    centerX = mmToXPixel(container.xMm + container.widthMm * 0.5);
+                    centerY = mmToYPixel(boundaryCenterMm);
+                }
+
+                return new SplitHandleHit(container, targetChildPanel, boundaryIndex, orientation, centerX, centerY);
+            }
+
+            private void adjustContainerSplitBoundary(SplitHandleHit splitHandle, double targetAxisMm) {
+                if (splitHandle == null || splitHandle.containerPanel == null) {
+                    return;
+                }
+
+                FigurePanelItem container = splitHandle.containerPanel;
+                int boundaryIndex = splitHandle.boundaryIndex;
+                if (boundaryIndex < 0 || boundaryIndex >= container.childPanels.size() - 1) {
+                    return;
+                }
+
+                FigurePanelItem beforePanel = container.childPanels.get(boundaryIndex);
+                FigurePanelItem afterPanel = container.childPanels.get(boundaryIndex + 1);
+                double gapMm = Math.max(0.0, container.splitGapMm);
+
+                if (splitHandle.orientation == SplitOrientation.VERTICAL) {
+                    double beforeOldWidth = beforePanel.widthMm;
+                    double beforeOldHeight = beforePanel.heightMm;
+                    double afterOldWidth = afterPanel.widthMm;
+                    double afterOldHeight = afterPanel.heightMm;
+                    double pairStartMm = beforePanel.xMm;
+                    double pairEndMm = afterPanel.xMm + afterPanel.widthMm;
+                    double minBoundaryMm = pairStartMm + MIN_PANEL_SIZE_MM + gapMm * 0.5;
+                    double maxBoundaryMm = pairEndMm - MIN_PANEL_SIZE_MM - gapMm * 0.5;
+                    double boundaryMm = Math.max(minBoundaryMm, Math.min(maxBoundaryMm, targetAxisMm));
+
+                    beforePanel.xMm = pairStartMm;
+                    beforePanel.widthMm = (boundaryMm - gapMm * 0.5) - pairStartMm;
+                    beforePanel.yMm = container.yMm;
+                    beforePanel.heightMm = container.heightMm;
+
+                    afterPanel.xMm = boundaryMm + gapMm * 0.5;
+                    afterPanel.widthMm = pairEndMm - afterPanel.xMm;
+                    afterPanel.yMm = container.yMm;
+                    afterPanel.heightMm = container.heightMm;
+                    clearScaleBarAttachmentOnResize(beforePanel,
+                        beforeOldWidth,
+                        beforeOldHeight,
+                        beforePanel.widthMm,
+                        beforePanel.heightMm);
+                    clearScaleBarAttachmentOnResize(afterPanel,
+                        afterOldWidth,
+                        afterOldHeight,
+                        afterPanel.widthMm,
+                        afterPanel.heightMm);
+                } else {
+                    double beforeOldWidth = beforePanel.widthMm;
+                    double beforeOldHeight = beforePanel.heightMm;
+                    double afterOldWidth = afterPanel.widthMm;
+                    double afterOldHeight = afterPanel.heightMm;
+                    double pairStartMm = beforePanel.yMm;
+                    double pairEndMm = afterPanel.yMm + afterPanel.heightMm;
+                    double minBoundaryMm = pairStartMm + MIN_PANEL_SIZE_MM + gapMm * 0.5;
+                    double maxBoundaryMm = pairEndMm - MIN_PANEL_SIZE_MM - gapMm * 0.5;
+                    double boundaryMm = Math.max(minBoundaryMm, Math.min(maxBoundaryMm, targetAxisMm));
+
+                    beforePanel.yMm = pairStartMm;
+                    beforePanel.heightMm = (boundaryMm - gapMm * 0.5) - pairStartMm;
+                    beforePanel.xMm = container.xMm;
+                    beforePanel.widthMm = container.widthMm;
+
+                    afterPanel.yMm = boundaryMm + gapMm * 0.5;
+                    afterPanel.heightMm = pairEndMm - afterPanel.yMm;
+                    afterPanel.xMm = container.xMm;
+                    afterPanel.widthMm = container.widthMm;
+                    clearScaleBarAttachmentOnResize(beforePanel,
+                        beforeOldWidth,
+                        beforeOldHeight,
+                        beforePanel.widthMm,
+                        beforePanel.heightMm);
+                    clearScaleBarAttachmentOnResize(afterPanel,
+                        afterOldWidth,
+                        afterOldHeight,
+                        afterPanel.widthMm,
+                        afterPanel.heightMm);
+                }
+
+                relayoutNestedChildrenRecursively(beforePanel);
+                relayoutNestedChildrenRecursively(afterPanel);
+            }
+
+            private GuideHandleHit findGuideHandleHit(Point canvasPoint) {
+                if (canvasPoint == null) {
+                    return null;
+                }
+
+                JViewport viewport = getViewport();
+                int viewX = viewport != null ? viewport.getViewPosition().x : 0;
+                int viewY = viewport != null ? viewport.getViewPosition().y : 0;
+                int half = GUIDE_HANDLE_SIZE_PX / 2;
+
+                for (int i = verticalGuidesMm.size() - 1; i >= 0; i--) {
+                    int x = mmToXPixel(verticalGuidesMm.get(i));
+                    int y = viewY + GUIDE_HANDLE_OFFSET_PX;
+                    if (canvasPoint.x >= x - half && canvasPoint.x <= x + half
+                            && canvasPoint.y >= y - half && canvasPoint.y <= y + half) {
+                        return new GuideHandleHit(1, i);
+                    }
+                }
+
+                for (int i = horizontalGuidesMm.size() - 1; i >= 0; i--) {
+                    int x = viewX + GUIDE_HANDLE_OFFSET_PX;
+                    int y = mmToYPixel(horizontalGuidesMm.get(i));
+                    if (canvasPoint.x >= x - half && canvasPoint.x <= x + half
+                            && canvasPoint.y >= y - half && canvasPoint.y <= y + half) {
+                        return new GuideHandleHit(-1, i);
+                    }
+                }
+
+                return null;
+            }
+
+            private boolean isOnHandle(Point p, int hx, int hy) {
+                int half = HANDLE_SIZE_PX;
+                return p.x >= hx - half && p.x <= hx + half && p.y >= hy - half && p.y <= hy + half;
+            }
+
+            private void initializeResizeAnchor(FigurePanelItem panel, HandleType handleType) {
+                double x1 = panel.xMm;
+                double y1 = panel.yMm;
+                double x2 = panel.xMm + panel.widthMm;
+                double y2 = panel.yMm + panel.heightMm;
+
+                switch (handleType) {
+                case TOP_LEFT:
+                    resizeAnchorXmm = x2;
+                    resizeAnchorYmm = y2;
+                    break;
+                case TOP_RIGHT:
+                    resizeAnchorXmm = x1;
+                    resizeAnchorYmm = y2;
+                    break;
+                case BOTTOM_LEFT:
+                    resizeAnchorXmm = x2;
+                    resizeAnchorYmm = y1;
+                    break;
+                case BOTTOM_RIGHT:
+                    resizeAnchorXmm = x1;
+                    resizeAnchorYmm = y1;
+                    break;
+                default:
+                    resizeAnchorXmm = x1;
+                    resizeAnchorYmm = y1;
+                    break;
+                }
+            }
+
+            private void updateRectFromTwoPoints(FigurePanelItem panel, double x1, double y1, double x2, double y2) {
+                double oldLeft = panel.xMm;
+                double oldTop = panel.yMm;
+                double oldWidth = panel.widthMm;
+                double oldHeight = panel.heightMm;
+                double oldRight = oldLeft + oldWidth;
+                double oldBottom = oldTop + oldHeight;
+
+                double left = Math.min(x1, x2);
+                double top = Math.min(y1, y2);
+                double width = Math.max(MIN_PANEL_SIZE_MM, Math.abs(x2 - x1));
+                double height = Math.max(MIN_PANEL_SIZE_MM, Math.abs(y2 - y1));
+                double right = left + width;
+                double bottom = top + height;
+
+                panel.xMm = left;
+                panel.yMm = top;
+                panel.widthMm = width;
+                panel.heightMm = height;
+
+                preserveLabelOffsetOnResize(panel,
+                        oldLeft,
+                        oldTop,
+                        oldRight,
+                        oldBottom,
+                        left,
+                        top,
+                        right,
+                        bottom,
+                        oldWidth,
+                        oldHeight,
+                        width,
+                        height);
+                    clearScaleBarAttachmentOnResize(panel, oldWidth, oldHeight, width, height);
+            }
+
+            private void preserveLabelOffsetOnResize(FigurePanelItem panel,
+                    double oldLeftMm,
+                    double oldTopMm,
+                    double oldRightMm,
+                    double oldBottomMm,
+                    double newLeftMm,
+                    double newTopMm,
+                    double newRightMm,
+                    double newBottomMm,
+                    double oldWidthMm,
+                    double oldHeightMm,
+                    double newWidthMm,
+                    double newHeightMm) {
+                if (panel == null || panel.labelText == null || panel.labelText.trim().isEmpty()) {
+                    return;
+                }
+
+                double[] labelSize = measureLabelSizeMm(panel);
+                double labelWidthMm = Math.max(0.0, labelSize[0]);
+                double labelHeightMm = Math.max(0.0, labelSize[1]);
+
+                double oldMaxX = Math.max(0.0, oldWidthMm - labelWidthMm);
+                double oldMaxY = Math.max(0.0, oldHeightMm - labelHeightMm);
+                double oldOffsetX = Math.max(0.0, Math.min(oldMaxX, panel.labelOffsetXmm));
+                double oldOffsetY = Math.max(0.0, Math.min(oldMaxY, panel.labelOffsetYmm));
+
+                double rightDistanceMm = Math.max(0.0, oldWidthMm - (oldOffsetX + labelWidthMm));
+                double bottomDistanceMm = Math.max(0.0, oldHeightMm - (oldOffsetY + labelHeightMm));
+
+                boolean anchorRight = rightDistanceMm < oldOffsetX;
+                boolean anchorBottom = bottomDistanceMm < oldOffsetY;
+
+                double epsilon = 1e-9;
+                boolean leftChanged = Math.abs(newLeftMm - oldLeftMm) > epsilon;
+                boolean topChanged = Math.abs(newTopMm - oldTopMm) > epsilon;
+                boolean rightChanged = Math.abs(newRightMm - oldRightMm) > epsilon;
+                boolean bottomChanged = Math.abs(newBottomMm - oldBottomMm) > epsilon;
+
+                double newMaxX = Math.max(0.0, newWidthMm - labelWidthMm);
+                double newMaxY = Math.max(0.0, newHeightMm - labelHeightMm);
+
+                double newOffsetX = oldOffsetX;
+                if (anchorRight && rightChanged) {
+                    newOffsetX = newWidthMm - labelWidthMm - rightDistanceMm;
+                } else if (!anchorRight && leftChanged) {
+                    newOffsetX = oldOffsetX;
+                }
+
+                double newOffsetY = oldOffsetY;
+                if (anchorBottom && bottomChanged) {
+                    newOffsetY = newHeightMm - labelHeightMm - bottomDistanceMm;
+                } else if (!anchorBottom && topChanged) {
+                    newOffsetY = oldOffsetY;
+                }
+
+                panel.labelOffsetXmm = Math.max(0.0, Math.min(newMaxX, newOffsetX));
+                panel.labelOffsetYmm = Math.max(0.0, Math.min(newMaxY, newOffsetY));
+            }
+
+            private boolean splitSelectedFigurePanel(int count, SplitOrientation orientation) {
+                if (selectedFigurePanel == null || count < 2 || orientation == null) {
+                    return false;
+                }
+
+                FigurePanelItem container = selectedFigurePanel;
+                double axisLengthMm = orientation == SplitOrientation.VERTICAL ? container.widthMm : container.heightMm;
+                double requiredMinimumMm = count * MIN_PANEL_SIZE_MM + (count - 1) * CHILD_SPLIT_GAP_MM;
+                if (axisLengthMm < requiredMinimumMm) {
+                    return false;
+                }
+
+                removeAllChildrenFromContainer(container);
+                container.splitOrientation = orientation;
+                container.splitGapMm = CHILD_SPLIT_GAP_MM;
+                container.imageContent = null;
+                clearPanelLabel(container);
+
+                int containerIndex = figurePanels.indexOf(container);
+                if (containerIndex < 0) {
+                    return false;
+                }
+
+                for (int i = 0; i < count; i++) {
+                    FigurePanelItem child = new FigurePanelItem(container.xMm, container.yMm,
+                            MIN_PANEL_SIZE_MM, MIN_PANEL_SIZE_MM, allocatePanelInternalImageId());
+                    child.typeName = container.typeName;
+                    child.dataSource = container.dataSource;
+                    child.imageData = container.imageData == null ? new DataSource() : container.imageData.clone();
+                    child.customProperties = new LinkedHashMap<>(container.customProperties);
+                    child.labelText = container.labelText;
+                    child.labelOffsetXmm = container.labelOffsetXmm;
+                    child.labelOffsetYmm = container.labelOffsetYmm;
+                    child.labelFontName = container.labelFontName;
+                    child.labelFontStyle = container.labelFontStyle;
+                    child.labelFontSize = container.labelFontSize;
+                    child.labelColorHex = container.labelColorHex;
+                    child.parentContainer = container;
+                    container.childPanels.add(child);
+                    figurePanels.add(containerIndex + 1 + i, child);
+                }
+
+                relayoutContainerChildrenEqual(container);
+                setSelectedFigurePanel(container.childPanels.isEmpty() ? container : container.childPanels.get(0));
                 notifySelectionChanged();
-                return;
+                repaint();
+                return true;
             }
-            int previousLinkGroupId = selectedFigurePanel.linkGroupId;
-            selectedFigurePanel.typeName = typeName;
-            if (!isFigureJPanel(selectedFigurePanel) && previousLinkGroupId > 0) {
-                selectedFigurePanel.linkGroupId = 0;
-                dissolveSingletonLinkGroups(Collections.singleton(previousLinkGroupId));
+
+            private void removeAllChildrenFromContainer(FigurePanelItem container) {
+                if (container == null) {
+                    return;
+                }
+
+                if (container.childPanels.isEmpty()) {
+                    container.splitOrientation = null;
+                    return;
+                }
+
+                List<FigurePanelItem> children = new ArrayList<>(container.childPanels);
+                for (FigurePanelItem child : children) {
+                    removePanelRecursively(child);
+                }
+                container.childPanels.clear();
+                container.splitOrientation = null;
             }
-            if (isPage(selectedFigurePanel)) {
-                selectedFigurePanel.customProperties.putIfAbsent(PageContentProvider.FORMAT_KEY, "custom");
+
+            private void removePanelRecursively(FigurePanelItem panel) {
+                if (panel == null) {
+                    return;
+                }
+
+                List<FigurePanelItem> children = new ArrayList<>(panel.childPanels);
+                for (FigurePanelItem child : children) {
+                    removePanelRecursively(child);
+                }
+                panel.childPanels.clear();
+
+                if (panel.parentContainer != null) {
+                    panel.parentContainer.childPanels.remove(panel);
+                    panel.parentContainer = null;
+                }
+
+                figurePanels.remove(panel);
+                selectedFigurePanels.remove(panel);
+                if (selectedFigurePanel == panel) {
+                    selectedFigurePanel = null;
+                    for (FigurePanelItem remaining : selectedFigurePanels) {
+                        selectedFigurePanel = remaining;
+                    }
+                }
+            }
+
+            private void relayoutContainerChildrenEqual(FigurePanelItem container) {
+                if (container == null || container.childPanels.isEmpty() || container.splitOrientation == null) {
+                    return;
+                }
+
+                int count = container.childPanels.size();
+                double gapMm = Math.max(0.0, container.splitGapMm);
+                double axisLengthMm = container.splitOrientation == SplitOrientation.VERTICAL
+                        ? container.widthMm
+                        : container.heightMm;
+                double usableMm = axisLengthMm - (count - 1) * gapMm;
+
+                if (usableMm < count * MIN_PANEL_SIZE_MM) {
+                    return;
+                }
+
+                double eachMm = usableMm / count;
+                double cursorMm = container.splitOrientation == SplitOrientation.VERTICAL ? container.xMm : container.yMm;
+                for (FigurePanelItem child : container.childPanels) {
+                    double oldWidth = child.widthMm;
+                    double oldHeight = child.heightMm;
+                    if (container.splitOrientation == SplitOrientation.VERTICAL) {
+                        child.xMm = cursorMm;
+                        child.yMm = container.yMm;
+                        child.widthMm = eachMm;
+                        child.heightMm = container.heightMm;
+                    } else {
+                        child.xMm = container.xMm;
+                        child.yMm = cursorMm;
+                        child.widthMm = container.widthMm;
+                        child.heightMm = eachMm;
+                    }
+                    clearScaleBarAttachmentOnResize(child, oldWidth, oldHeight, child.widthMm, child.heightMm);
+                    cursorMm += eachMm + gapMm;
+                }
+            }
+
+            private void relayoutContainerChildrenPreserveDistribution(FigurePanelItem container) {
+                if (container == null || container.childPanels.isEmpty() || container.splitOrientation == null) {
+                    return;
+                }
+
+                int count = container.childPanels.size();
+                double gapMm = Math.max(0.0, container.splitGapMm);
+                double axisLengthMm = container.splitOrientation == SplitOrientation.VERTICAL
+                        ? container.widthMm
+                        : container.heightMm;
+                double usableMm = axisLengthMm - (count - 1) * gapMm;
+
+                if (usableMm < count * MIN_PANEL_SIZE_MM) {
+                    relayoutContainerChildrenEqual(container);
+                    return;
+                }
+
+                double[] currentSizes = new double[count];
+                double sumSizes = 0.0;
+                for (int i = 0; i < count; i++) {
+                    FigurePanelItem child = container.childPanels.get(i);
+                    currentSizes[i] = container.splitOrientation == SplitOrientation.VERTICAL
+                            ? Math.max(MIN_PANEL_SIZE_MM, child.widthMm)
+                            : Math.max(MIN_PANEL_SIZE_MM, child.heightMm);
+                    sumSizes += currentSizes[i];
+                }
+
+                if (sumSizes <= 0.0) {
+                    relayoutContainerChildrenEqual(container);
+                    return;
+                }
+
+                double minTotalMm = count * MIN_PANEL_SIZE_MM;
+                double remainderMm = usableMm - minTotalMm;
+                double[] weights = new double[count];
+                double totalWeight = 0.0;
+                for (int i = 0; i < count; i++) {
+                    weights[i] = Math.max(0.0, currentSizes[i] - MIN_PANEL_SIZE_MM);
+                    totalWeight += weights[i];
+                }
+
+                double cursorMm = container.splitOrientation == SplitOrientation.VERTICAL ? container.xMm : container.yMm;
+                for (int i = 0; i < count; i++) {
+                    FigurePanelItem child = container.childPanels.get(i);
+                    double oldWidth = child.widthMm;
+                    double oldHeight = child.heightMm;
+                    double extraMm;
+                    if (remainderMm <= 0.0) {
+                        extraMm = 0.0;
+                    } else if (totalWeight <= 0.0) {
+                        extraMm = remainderMm / count;
+                    } else {
+                        extraMm = remainderMm * (weights[i] / totalWeight);
+                    }
+
+                    double childSizeMm = MIN_PANEL_SIZE_MM + extraMm;
+                    if (container.splitOrientation == SplitOrientation.VERTICAL) {
+                        child.xMm = cursorMm;
+                        child.yMm = container.yMm;
+                        child.widthMm = childSizeMm;
+                        child.heightMm = container.heightMm;
+                    } else {
+                        child.xMm = container.xMm;
+                        child.yMm = cursorMm;
+                        child.widthMm = container.widthMm;
+                        child.heightMm = childSizeMm;
+                    }
+                    clearScaleBarAttachmentOnResize(child, oldWidth, oldHeight, child.widthMm, child.heightMm);
+                    cursorMm += childSizeMm + gapMm;
+                }
+            }
+
+            private void rebalanceContainerSiblingsAroundChild(FigurePanelItem child) {
+                if (child == null || child.parentContainer == null) {
+                    return;
+                }
+
+                FigurePanelItem container = child.parentContainer;
+                SplitOrientation orientation = container.splitOrientation;
+                if (orientation == null || container.childPanels.isEmpty()) {
+                    return;
+                }
+
+                int count = container.childPanels.size();
+                int childIndex = container.childPanels.indexOf(child);
+                if (childIndex < 0) {
+                    return;
+                }
+
+                double gapMm = Math.max(0.0, container.splitGapMm);
+                double axisLengthMm = orientation == SplitOrientation.VERTICAL ? container.widthMm : container.heightMm;
+                double usableMm = axisLengthMm - (count - 1) * gapMm;
+                if (usableMm < count * MIN_PANEL_SIZE_MM) {
+                    relayoutContainerChildrenEqual(container);
+                    return;
+                }
+
+                int beforeCount = childIndex;
+                int afterCount = count - childIndex - 1;
+
+                double beforeMinMm = beforeCount * MIN_PANEL_SIZE_MM;
+                double afterMinMm = afterCount * MIN_PANEL_SIZE_MM;
+                double childMaxMm = usableMm - beforeMinMm - afterMinMm;
+
+                double requestedChildSizeMm = orientation == SplitOrientation.VERTICAL ? child.widthMm : child.heightMm;
+                double childSizeMm = Math.max(MIN_PANEL_SIZE_MM, Math.min(childMaxMm, requestedChildSizeMm));
+
+                double parentStartMm = orientation == SplitOrientation.VERTICAL ? container.xMm : container.yMm;
+                double requestedBeforeMm = (orientation == SplitOrientation.VERTICAL ? child.xMm : child.yMm) - parentStartMm;
+                double remainingForSiblingsMm = usableMm - childSizeMm;
+                double beforeMaxMm = remainingForSiblingsMm - afterMinMm;
+                double beforeMm = Math.max(beforeMinMm, Math.min(beforeMaxMm, requestedBeforeMm));
+                double afterMm = remainingForSiblingsMm - beforeMm;
+
+                double beforeEachMm = beforeCount > 0 ? beforeMm / beforeCount : 0.0;
+                double afterEachMm = afterCount > 0 ? afterMm / afterCount : 0.0;
+                double cursorMm = parentStartMm;
+
+                for (int i = 0; i < count; i++) {
+                    FigurePanelItem panel = container.childPanels.get(i);
+                    double oldWidth = panel.widthMm;
+                    double oldHeight = panel.heightMm;
+                    double panelSizeMm;
+                    if (i < childIndex) {
+                        panelSizeMm = beforeEachMm;
+                    } else if (i == childIndex) {
+                        panelSizeMm = childSizeMm;
+                    } else {
+                        panelSizeMm = afterEachMm;
+                    }
+
+                    if (orientation == SplitOrientation.VERTICAL) {
+                        panel.xMm = cursorMm;
+                        panel.yMm = container.yMm;
+                        panel.widthMm = panelSizeMm;
+                        panel.heightMm = container.heightMm;
+                    } else {
+                        panel.xMm = container.xMm;
+                        panel.yMm = cursorMm;
+                        panel.widthMm = container.widthMm;
+                        panel.heightMm = panelSizeMm;
+                    }
+                    clearScaleBarAttachmentOnResize(panel, oldWidth, oldHeight, panel.widthMm, panel.heightMm);
+                    cursorMm += panelSizeMm + gapMm;
+                }
+            }
+
+            private void relayoutContainerDescendants(FigurePanelItem panel) {
+                if (panel == null) {
+                    return;
+                }
+
+                if (!panel.childPanels.isEmpty()) {
+                    relayoutNestedChildrenRecursively(panel);
+                }
+
+                if (panel.parentContainer != null) {
+                    rebalanceContainerSiblingsAroundChild(panel);
+                }
+            }
+
+            private void relayoutNestedChildrenRecursively(FigurePanelItem panel) {
+                if (panel == null || panel.childPanels.isEmpty()) {
+                    return;
+                }
+
+                relayoutContainerChildrenPreserveDistribution(panel);
+                for (FigurePanelItem child : panel.childPanels) {
+                    relayoutNestedChildrenRecursively(child);
+                }
+            }
+
+            private void collapseContainerIfTooFewChildren(FigurePanelItem container) {
+                if (container == null || container.childPanels.size() >= 2) {
+                    return;
+                }
+
+                List<FigurePanelItem> remainingChildren = new ArrayList<>(container.childPanels);
+                for (FigurePanelItem child : remainingChildren) {
+                    removePanelRecursively(child);
+                }
+                container.childPanels.clear();
+                container.splitOrientation = null;
+            }
+
+            private boolean removeSelectedFigurePanelByMerge() {
+                if (selectedFigurePanel == null || selectedFigurePanel.parentContainer == null) {
+                    return false;
+                }
+
+                FigurePanelItem selectedChild = selectedFigurePanel;
+                FigurePanelItem container = selectedChild.parentContainer;
+                int selectedIndex = container.childPanels.indexOf(selectedChild);
+                if (selectedIndex < 0) {
+                    return false;
+                }
+
+                if (container.childPanels.size() == 1) {
+                    container.childPanels.clear();
+                    container.splitOrientation = null;
+                    container.imageContent = selectedChild.imageContent;
+                    container.typeName = selectedChild.typeName;
+                    container.dataSource = selectedChild.dataSource;
+                    container.sourceRectCoords = selectedChild.sourceRectCoords;
+                    container.sourceRectPanelWidthMm = selectedChild.sourceRectPanelWidthMm;
+                    container.sourceRectPanelHeightMm = selectedChild.sourceRectPanelHeightMm;
+                    container.imageData = selectedChild.imageData == null ? new DataSource() : selectedChild.imageData.clone();
+                    container.customProperties = new LinkedHashMap<>(selectedChild.customProperties);
+                    container.labelText = selectedChild.labelText;
+                    container.labelOffsetXmm = selectedChild.labelOffsetXmm;
+                    container.labelOffsetYmm = selectedChild.labelOffsetYmm;
+                    container.labelFontName = selectedChild.labelFontName;
+                    container.labelFontStyle = selectedChild.labelFontStyle;
+                    container.labelFontSize = selectedChild.labelFontSize;
+                    container.labelColorHex = selectedChild.labelColorHex;
+                    figurePanels.remove(selectedChild);
+                    selectedChild.parentContainer = null;
+                    setSelectedFigurePanel(container);
+                    notifySelectionChanged();
+                    repaint();
+                    return true;
+                }
+
+                FigurePanelItem mergeTarget = chooseClosestSibling(container, selectedIndex);
+                if (mergeTarget == null) {
+                    return false;
+                }
+
+                double gapMm = Math.max(0.0, container.splitGapMm);
+                boolean mergeWithPrevious = container.childPanels.indexOf(mergeTarget) == selectedIndex - 1;
+                boolean vertical = container.splitOrientation == SplitOrientation.VERTICAL;
+
+                if (mergeWithPrevious) {
+                    if (vertical) {
+                        mergeTarget.widthMm += selectedChild.widthMm + gapMm;
+                    } else {
+                        mergeTarget.heightMm += selectedChild.heightMm + gapMm;
+                    }
+                } else {
+                    if (vertical) {
+                        mergeTarget.xMm -= selectedChild.widthMm + gapMm;
+                        mergeTarget.widthMm += selectedChild.widthMm + gapMm;
+                    } else {
+                        mergeTarget.yMm -= selectedChild.heightMm + gapMm;
+                        mergeTarget.heightMm += selectedChild.heightMm + gapMm;
+                    }
+                }
+
+                container.childPanels.remove(selectedChild);
+                selectedChild.parentContainer = null;
+                figurePanels.remove(selectedChild);
+
+                relayoutNestedChildrenRecursively(mergeTarget);
+                setSelectedFigurePanel(mergeTarget);
+                notifySelectionChanged();
+                repaint();
+                return true;
+            }
+
+            private FigurePanelItem chooseClosestSibling(FigurePanelItem container, int childIndex) {
+                if (container == null || childIndex < 0 || childIndex >= container.childPanels.size()) {
+                    return null;
+                }
+
+                FigurePanelItem selectedChild = container.childPanels.get(childIndex);
+                FigurePanelItem previousSibling = childIndex > 0 ? container.childPanels.get(childIndex - 1) : null;
+                FigurePanelItem nextSibling = childIndex < container.childPanels.size() - 1
+                        ? container.childPanels.get(childIndex + 1)
+                        : null;
+
+                if (previousSibling == null) {
+                    return nextSibling;
+                }
+                if (nextSibling == null) {
+                    return previousSibling;
+                }
+
+                double selectedCenter = container.splitOrientation == SplitOrientation.VERTICAL
+                        ? selectedChild.xMm + selectedChild.widthMm * 0.5
+                        : selectedChild.yMm + selectedChild.heightMm * 0.5;
+                double previousCenter = container.splitOrientation == SplitOrientation.VERTICAL
+                        ? previousSibling.xMm + previousSibling.widthMm * 0.5
+                        : previousSibling.yMm + previousSibling.heightMm * 0.5;
+                double nextCenter = container.splitOrientation == SplitOrientation.VERTICAL
+                        ? nextSibling.xMm + nextSibling.widthMm * 0.5
+                        : nextSibling.yMm + nextSibling.heightMm * 0.5;
+
+                double previousDistance = Math.abs(selectedCenter - previousCenter);
+                double nextDistance = Math.abs(nextCenter - selectedCenter);
+                return previousDistance <= nextDistance ? previousSibling : nextSibling;
+            }
+
+            private void setSelectedFigurePanelType(String typeName) {
+                if (selectedFigurePanel == null) {
+                    return;
+                }
+                boolean typeChanged = selectedFigurePanel.typeName == null
+                        ? typeName != null
+                        : !selectedFigurePanel.typeName.equals(typeName);
+                if (typeChanged
+                        && !canChangeSelectedFigurePanelType()) {
+                    notifySelectionChanged();
+                    return;
+                }
+                int previousLinkGroupId = selectedFigurePanel.linkGroupId;
+                selectedFigurePanel.typeName = typeName;
+                if (!isFigureJPanel(selectedFigurePanel) && previousLinkGroupId > 0) {
+                    selectedFigurePanel.linkGroupId = 0;
+                    dissolveSingletonLinkGroups(Collections.singleton(previousLinkGroupId));
+                }
+                if (isPage(selectedFigurePanel)) {
+                    selectedFigurePanel.customProperties.putIfAbsent(PageContentProvider.FORMAT_KEY, "custom");
+                    selectedFigurePanel.imageContent = null;
+                    selectedFigurePanel.svgFragment = null;
+                    selectedFigurePanel.renderedImageWidthPx = -1;
+                    selectedFigurePanel.renderedImageHeightPx = -1;
+                    selectedFigurePanel.labelText = null;
+                }
+                notifySelectionChanged();
+                repaint();
+            }
+
+            private boolean canChangeSelectedFigurePanelType() {
+                FigurePanelItem panel = selectedFigurePanel;
+                if (panel == null) {
+                    return true;
+                }
+                if (panel.dataSource != null && !panel.dataSource.trim().isEmpty()) {
+                    return false;
+                }
+                if (panel.sourceRectCoords != null && !panel.sourceRectCoords.trim().isEmpty()) {
+                    return false;
+                }
+                if (panel.imageContent != null || hasSvgFragment(panel)) {
+                    return false;
+                }
+                if (panel.imageData != null) {
+                    String filePath = panel.imageData.getFilePath();
+                    String externalSource = panel.imageData.getExternalSource();
+                    if ((filePath != null && !filePath.trim().isEmpty())
+                            || (externalSource != null && !externalSource.trim().isEmpty())) {
+                        return false;
+                    }
+                }
+                return true;
+            }
+
+            private void applySelectedPageFormat(String format) {
+                if (!isPage(selectedFigurePanel)) {
+                    return;
+                }
+                double[] sizeMm = getPageFormatSizeMm(format);
+                if (sizeMm == null) {
+                    repaint();
+                    return;
+                }
+                selectedFigurePanel.widthMm = sizeMm[0];
+                selectedFigurePanel.heightMm = sizeMm[1];
+                selectedFigurePanel.imageContent = null;
+                selectedFigurePanel.renderedImageWidthPx = -1;
+                selectedFigurePanel.renderedImageHeightPx = -1;
+                notifySelectionChanged();
+                repaint();
+            }
+
+            private double[] getPageFormatSizeMm(String format) {
+                if (format == null) {
+                    return null;
+                }
+                switch (format.trim().toUpperCase(Locale.ROOT)) {
+                    case "A5": return new double[] { 148.0, 210.0 };
+                    case "A5R": return new double[] { 210.0, 148.0 };
+                    case "A4": return new double[] { 210.0, 297.0 };
+                    case "A4R": return new double[] { 297.0, 210.0 };
+                    case "A3": return new double[] { 297.0, 420.0 };
+                    case "A3R": return new double[] { 420.0, 297.0 };
+                    case "LETTER": return new double[] { 215.9, 279.4 };
+                    case "LETTERR": return new double[] { 279.4, 215.9 };
+                    case "LEGAL": return new double[] { 215.9, 355.6 };
+                    case "LEGALR": return new double[] { 355.6, 215.9 };
+                    default: return null;
+                }
+            }
+
+            private FigurePanelSnapshot getSelectedFigurePanelSnapshot() {
+                if (selectedGuideOrientation > 0
+                        && selectedGuideIndex >= 0
+                        && selectedGuideIndex < verticalGuidesMm.size()) {
+                    return new FigurePanelSnapshot(1, verticalGuidesMm.get(selectedGuideIndex));
+                }
+                if (selectedGuideOrientation < 0
+                        && selectedGuideIndex >= 0
+                        && selectedGuideIndex < horizontalGuidesMm.size()) {
+                    return new FigurePanelSnapshot(-1, horizontalGuidesMm.get(selectedGuideIndex));
+                }
+                if (selectedFigurePanel == null) {
+                    return null;
+                }
+                return new FigurePanelSnapshot(
+                        selectedFigurePanel.xMm,
+                        selectedFigurePanel.yMm,
+                        selectedFigurePanel.widthMm,
+                        selectedFigurePanel.heightMm,
+                        selectedFigurePanel.typeName,
+                        selectedFigurePanel.internalImageId,
+                        selectedFigurePanel.imageData != null
+                            ? selectedFigurePanel.imageData.getFilePath()
+                            : selectedFigurePanel.dataSource,
+                        selectedFigurePanel.labelText,
+                        new LinkedHashMap<>(selectedFigurePanel.customProperties));
+            }
+
+            private String buildSelectedPanelMetadataText() {
+                FigurePanelItem panel = selectedFigurePanel;
+                if (panel == null) {
+                    return "No panel selected.\n";
+                }
+
+                StringBuilder out = new StringBuilder();
+                out.append("PANEL\n");
+                appendMetadata(out, "id", panel.internalImageId);
+                appendMetadata(out, "type", panel.typeName);
+                appendMetadata(out, "xMm", panel.xMm);
+                appendMetadata(out, "yMm", panel.yMm);
+                appendMetadata(out, "widthMm", panel.widthMm);
+                appendMetadata(out, "heightMm", panel.heightMm);
+                appendMetadata(out, "linkGroup", panel.linkGroupId > 0 ? panel.linkGroupId : null);
+                appendMetadata(out, "parentPanelId",
+                        panel.parentContainer == null ? null : panel.parentContainer.internalImageId);
+                List<Integer> childIds = new ArrayList<>();
+                for (FigurePanelItem child : panel.childPanels) {
+                    if (child != null) {
+                        childIds.add(child.internalImageId);
+                    }
+                }
+                appendMetadata(out, "childPanelIds", childIds);
+                appendMetadata(out, "splitOrientation", panel.splitOrientation);
+                appendMetadata(out, "splitGapMm", panel.splitGapMm);
+                appendMetadata(out, "renderedImageWidthPx", panel.renderedImageWidthPx);
+                appendMetadata(out, "renderedImageHeightPx", panel.renderedImageHeightPx);
+                appendMetadata(out, "bufferedImageWidthPx",
+                        panel.imageContent == null ? null : panel.imageContent.getWidth());
+                appendMetadata(out, "bufferedImageHeightPx",
+                        panel.imageContent == null ? null : panel.imageContent.getHeight());
+                appendMetadata(out, "svgFragmentLength",
+                        panel.svgFragment == null ? 0 : panel.svgFragment.length());
+
+                out.append("\nLABEL\n");
+                appendMetadata(out, "text", panel.labelText);
+                appendMetadata(out, "offsetXmm", panel.labelOffsetXmm);
+                appendMetadata(out, "offsetYmm", panel.labelOffsetYmm);
+                appendMetadata(out, "fontName", panel.labelFontName);
+                appendMetadata(out, "fontStyle", panel.labelFontStyle);
+                appendMetadata(out, "fontSize", panel.labelFontSize);
+                appendMetadata(out, "color", panel.labelColorHex);
+
+                out.append("\nSOURCE SELECTION\n");
+                appendMetadata(out, "dataSource", panel.dataSource);
+                appendMetadata(out, "sourceRectCoords", panel.sourceRectCoords);
+                appendMetadata(out, "sourceRectPanelWidthMm", panel.sourceRectPanelWidthMm);
+                appendMetadata(out, "sourceRectPanelHeightMm", panel.sourceRectPanelHeightMm);
+
+                out.append("\nCUSTOM PROPERTIES\n");
+                if (panel.customProperties == null || panel.customProperties.isEmpty()) {
+                    out.append("(none)\n");
+                } else {
+                    for (Map.Entry<String, String> entry : panel.customProperties.entrySet()) {
+                        appendMetadata(out, entry.getKey(), entry.getValue());
+                    }
+                }
+
+                DataSource source = panel.imageData;
+                out.append("\nIMAGE DATASOURCE\n");
+                if (source == null) {
+                    out.append("(none)\n");
+                    return out.toString();
+                }
+                appendMetadata(out, "filePath", source.getFilePath());
+                appendMetadata(out, "fileDirectory", source.getFileDirectory());
+                appendMetadata(out, "fileName", source.getFileName());
+                appendMetadata(out, "externalSource", source.getExternalSource());
+                appendMetadata(out, "dimensions [width, height, channels, slices, frames]",
+                        Arrays.toString(source.getDimensions()));
+                appendMetadata(out, "selectedSerie", source.getSelectedSerie());
+                appendMetadata(out, "channel", source.getChannel());
+                appendMetadata(out, "slice", source.getSlice());
+                appendMetadata(out, "frame", source.getFrame());
+                appendMetadata(out, "activeChannels", Arrays.toString(source.getActiveChannels()));
+                appendMetadata(out, "actChs", source.getActChs());
+                appendMetadata(out, "compositeDisplayMode", source.getCompositeDisplayMode());
+                appendMetadata(out, "channelLuts", Arrays.toString(source.getChannelLuts()));
+                appendMetadata(out, "channelDisplayMins", Arrays.toString(source.getChannelDisplayMins()));
+                appendMetadata(out, "channelDisplayMaxs", Arrays.toString(source.getChannelDisplayMaxs()));
+                appendMetadata(out, "sourceX", Arrays.toString(source.getSourceX()));
+                appendMetadata(out, "sourceY", Arrays.toString(source.getSourceY()));
+                appendMetadata(out, "pixelWidth", source.getPixelWidth());
+                appendMetadata(out, "unit", source.getUnit());
+                appendMetadata(out, "displayRange", Arrays.toString(source.getDisplayRange()));
+                appendMetadata(out, "angle", source.getAngle());
+                appendMetadata(out, "scaleFactor", source.getScaleFactor());
+                appendMetadata(out, "label", source.getLabel());
+                appendMetadata(out, "scalebarInfo", source.getScalebarInfo());
+                appendMetadata(out, "fov", source.getFov());
+                appendMetadata(out, "notes", source.getNotes());
+                appendMetadata(out, "macro", source.getMacro());
+                return out.toString();
+            }
+
+            private void appendMetadata(StringBuilder out, String key, Object value) {
+                out.append(key).append(": ").append(value == null ? "" : value).append('\n');
+            }
+
+            private void setSelectedFigurePanelCustomProperty(String key, String value) {
+                if (selectedFigurePanel == null || key == null || key.trim().isEmpty()) {
+                    return;
+                }
+                if (value == null || value.trim().isEmpty()) {
+                    selectedFigurePanel.customProperties.remove(key);
+                } else {
+                    selectedFigurePanel.customProperties.put(key, value.trim());
+                }
+                notifySelectionChanged();
+                repaint();
+            }
+
+            private boolean configureSelectedPanelImage(String filepath) {
+                if (selectedFigurePanel == null || !selectedFigurePanel.childPanels.isEmpty()
+                        || filepath == null || filepath.trim().isEmpty()) {
+                    return false;
+                }
+                String path = filepath.trim();
+                selectedFigurePanel.typeName = FIGUREJ_PANEL_TYPE;
+                selectedFigurePanel.dataSource = path;
+                selectedFigurePanel.customProperties.put(SOURCE_FILE_PROPERTY_KEY, path);
+                selectedFigurePanel.imageData = new DataSource();
+                assignDataSourcePath(selectedFigurePanel.imageData, path);
+                selectedFigurePanel.sourceRectCoords = null;
+                selectedFigurePanel.sourceRectPanelWidthMm = Double.NaN;
+                selectedFigurePanel.sourceRectPanelHeightMm = Double.NaN;
                 selectedFigurePanel.imageContent = null;
                 selectedFigurePanel.svgFragment = null;
                 selectedFigurePanel.renderedImageWidthPx = -1;
                 selectedFigurePanel.renderedImageHeightPx = -1;
-                selectedFigurePanel.labelText = null;
-            }
-            notifySelectionChanged();
-            repaint();
-        }
-
-        private boolean canChangeSelectedFigurePanelType() {
-            FigurePanelItem panel = selectedFigurePanel;
-            if (panel == null) {
+                notifySelectionChanged();
+                repaint();
                 return true;
             }
-            if (panel.dataSource != null && !panel.dataSource.trim().isEmpty()) {
-                return false;
-            }
-            if (panel.sourceRectCoords != null && !panel.sourceRectCoords.trim().isEmpty()) {
-                return false;
-            }
-            if (panel.imageContent != null || hasSvgFragment(panel)) {
-                return false;
-            }
-            if (panel.imageData != null) {
-                String filePath = panel.imageData.getFilePath();
-                String externalSource = panel.imageData.getExternalSource();
-                if ((filePath != null && !filePath.trim().isEmpty())
-                        || (externalSource != null && !externalSource.trim().isEmpty())) {
-                    return false;
-                }
-            }
-            return true;
-        }
 
-        private void applySelectedPageFormat(String format) {
-            if (!isPage(selectedFigurePanel)) {
-                return;
-            }
-            double[] sizeMm = getPageFormatSizeMm(format);
-            if (sizeMm == null) {
-                repaint();
-                return;
-            }
-            selectedFigurePanel.widthMm = sizeMm[0];
-            selectedFigurePanel.heightMm = sizeMm[1];
-            selectedFigurePanel.imageContent = null;
-            selectedFigurePanel.renderedImageWidthPx = -1;
-            selectedFigurePanel.renderedImageHeightPx = -1;
-            notifySelectionChanged();
-            repaint();
-        }
-
-        private double[] getPageFormatSizeMm(String format) {
-            if (format == null) {
-                return null;
-            }
-            switch (format.trim().toUpperCase(Locale.ROOT)) {
-                case "A5": return new double[] { 148.0, 210.0 };
-                case "A5R": return new double[] { 210.0, 148.0 };
-                case "A4": return new double[] { 210.0, 297.0 };
-                case "A4R": return new double[] { 297.0, 210.0 };
-                case "A3": return new double[] { 297.0, 420.0 };
-                case "A3R": return new double[] { 420.0, 297.0 };
-                case "LETTER": return new double[] { 215.9, 279.4 };
-                case "LETTERR": return new double[] { 279.4, 215.9 };
-                case "LEGAL": return new double[] { 215.9, 355.6 };
-                case "LEGALR": return new double[] { 355.6, 215.9 };
-                default: return null;
-            }
-        }
-
-        private FigurePanelSnapshot getSelectedFigurePanelSnapshot() {
-            if (selectedGuideOrientation > 0
-                    && selectedGuideIndex >= 0
-                    && selectedGuideIndex < verticalGuidesMm.size()) {
-                return new FigurePanelSnapshot(1, verticalGuidesMm.get(selectedGuideIndex));
-            }
-            if (selectedGuideOrientation < 0
-                    && selectedGuideIndex >= 0
-                    && selectedGuideIndex < horizontalGuidesMm.size()) {
-                return new FigurePanelSnapshot(-1, horizontalGuidesMm.get(selectedGuideIndex));
-            }
-            if (selectedFigurePanel == null) {
-                return null;
-            }
-            return new FigurePanelSnapshot(
-                    selectedFigurePanel.xMm,
-                    selectedFigurePanel.yMm,
-                    selectedFigurePanel.widthMm,
-                    selectedFigurePanel.heightMm,
-                    selectedFigurePanel.typeName,
-                    selectedFigurePanel.internalImageId,
-                    selectedFigurePanel.imageData != null
-                        ? selectedFigurePanel.imageData.getFilePath()
-                        : selectedFigurePanel.dataSource,
-                    selectedFigurePanel.labelText,
-                    new LinkedHashMap<>(selectedFigurePanel.customProperties));
-        }
-
-        private String buildSelectedPanelMetadataText() {
-            FigurePanelItem panel = selectedFigurePanel;
-            if (panel == null) {
-                return "No panel selected.\n";
-            }
-
-            StringBuilder out = new StringBuilder();
-            out.append("PANEL\n");
-            appendMetadata(out, "id", panel.internalImageId);
-            appendMetadata(out, "type", panel.typeName);
-            appendMetadata(out, "xMm", panel.xMm);
-            appendMetadata(out, "yMm", panel.yMm);
-            appendMetadata(out, "widthMm", panel.widthMm);
-            appendMetadata(out, "heightMm", panel.heightMm);
-            appendMetadata(out, "linkGroup", panel.linkGroupId > 0 ? panel.linkGroupId : null);
-            appendMetadata(out, "parentPanelId",
-                    panel.parentContainer == null ? null : panel.parentContainer.internalImageId);
-            List<Integer> childIds = new ArrayList<>();
-            for (FigurePanelItem child : panel.childPanels) {
-                if (child != null) {
-                    childIds.add(child.internalImageId);
-                }
-            }
-            appendMetadata(out, "childPanelIds", childIds);
-            appendMetadata(out, "splitOrientation", panel.splitOrientation);
-            appendMetadata(out, "splitGapMm", panel.splitGapMm);
-            appendMetadata(out, "renderedImageWidthPx", panel.renderedImageWidthPx);
-            appendMetadata(out, "renderedImageHeightPx", panel.renderedImageHeightPx);
-            appendMetadata(out, "bufferedImageWidthPx",
-                    panel.imageContent == null ? null : panel.imageContent.getWidth());
-            appendMetadata(out, "bufferedImageHeightPx",
-                    panel.imageContent == null ? null : panel.imageContent.getHeight());
-            appendMetadata(out, "svgFragmentLength",
-                    panel.svgFragment == null ? 0 : panel.svgFragment.length());
-
-            out.append("\nLABEL\n");
-            appendMetadata(out, "text", panel.labelText);
-            appendMetadata(out, "offsetXmm", panel.labelOffsetXmm);
-            appendMetadata(out, "offsetYmm", panel.labelOffsetYmm);
-            appendMetadata(out, "fontName", panel.labelFontName);
-            appendMetadata(out, "fontStyle", panel.labelFontStyle);
-            appendMetadata(out, "fontSize", panel.labelFontSize);
-            appendMetadata(out, "color", panel.labelColorHex);
-
-            out.append("\nSOURCE SELECTION\n");
-            appendMetadata(out, "dataSource", panel.dataSource);
-            appendMetadata(out, "sourceRectCoords", panel.sourceRectCoords);
-            appendMetadata(out, "sourceRectPanelWidthMm", panel.sourceRectPanelWidthMm);
-            appendMetadata(out, "sourceRectPanelHeightMm", panel.sourceRectPanelHeightMm);
-
-            out.append("\nCUSTOM PROPERTIES\n");
-            if (panel.customProperties == null || panel.customProperties.isEmpty()) {
-                out.append("(none)\n");
-            } else {
-                for (Map.Entry<String, String> entry : panel.customProperties.entrySet()) {
-                    appendMetadata(out, entry.getKey(), entry.getValue());
-                }
-            }
-
-            DataSource source = panel.imageData;
-            out.append("\nIMAGE DATASOURCE\n");
-            if (source == null) {
-                out.append("(none)\n");
-                return out.toString();
-            }
-            appendMetadata(out, "filePath", source.getFilePath());
-            appendMetadata(out, "fileDirectory", source.getFileDirectory());
-            appendMetadata(out, "fileName", source.getFileName());
-            appendMetadata(out, "externalSource", source.getExternalSource());
-            appendMetadata(out, "dimensions [width, height, channels, slices, frames]",
-                    Arrays.toString(source.getDimensions()));
-            appendMetadata(out, "selectedSerie", source.getSelectedSerie());
-            appendMetadata(out, "channel", source.getChannel());
-            appendMetadata(out, "slice", source.getSlice());
-            appendMetadata(out, "frame", source.getFrame());
-            appendMetadata(out, "activeChannels", Arrays.toString(source.getActiveChannels()));
-            appendMetadata(out, "actChs", source.getActChs());
-            appendMetadata(out, "compositeDisplayMode", source.getCompositeDisplayMode());
-            appendMetadata(out, "channelLuts", Arrays.toString(source.getChannelLuts()));
-            appendMetadata(out, "channelDisplayMins", Arrays.toString(source.getChannelDisplayMins()));
-            appendMetadata(out, "channelDisplayMaxs", Arrays.toString(source.getChannelDisplayMaxs()));
-            appendMetadata(out, "sourceX", Arrays.toString(source.getSourceX()));
-            appendMetadata(out, "sourceY", Arrays.toString(source.getSourceY()));
-            appendMetadata(out, "pixelWidth", source.getPixelWidth());
-            appendMetadata(out, "unit", source.getUnit());
-            appendMetadata(out, "displayRange", Arrays.toString(source.getDisplayRange()));
-            appendMetadata(out, "angle", source.getAngle());
-            appendMetadata(out, "scaleFactor", source.getScaleFactor());
-            appendMetadata(out, "label", source.getLabel());
-            appendMetadata(out, "scalebarInfo", source.getScalebarInfo());
-            appendMetadata(out, "fov", source.getFov());
-            appendMetadata(out, "notes", source.getNotes());
-            appendMetadata(out, "macro", source.getMacro());
-            return out.toString();
-        }
-
-        private void appendMetadata(StringBuilder out, String key, Object value) {
-            out.append(key).append(": ").append(value == null ? "" : value).append('\n');
-        }
-
-        private void setSelectedFigurePanelCustomProperty(String key, String value) {
-            if (selectedFigurePanel == null || key == null || key.trim().isEmpty()) {
-                return;
-            }
-            if (value == null || value.trim().isEmpty()) {
-                selectedFigurePanel.customProperties.remove(key);
-            } else {
-                selectedFigurePanel.customProperties.put(key, value.trim());
-            }
-            notifySelectionChanged();
-            repaint();
-        }
-
-        private boolean configureSelectedPanelImage(String filepath) {
-            if (selectedFigurePanel == null || !selectedFigurePanel.childPanels.isEmpty()
-                    || filepath == null || filepath.trim().isEmpty()) {
-                return false;
-            }
-            String path = filepath.trim();
-            selectedFigurePanel.typeName = FIGUREJ_PANEL_TYPE;
-            selectedFigurePanel.dataSource = path;
-            selectedFigurePanel.customProperties.put(SOURCE_FILE_PROPERTY_KEY, path);
-            selectedFigurePanel.imageData = new DataSource();
-            assignDataSourcePath(selectedFigurePanel.imageData, path);
-            selectedFigurePanel.sourceRectCoords = null;
-            selectedFigurePanel.sourceRectPanelWidthMm = Double.NaN;
-            selectedFigurePanel.sourceRectPanelHeightMm = Double.NaN;
-            selectedFigurePanel.imageContent = null;
-            selectedFigurePanel.svgFragment = null;
-            selectedFigurePanel.renderedImageWidthPx = -1;
-            selectedFigurePanel.renderedImageHeightPx = -1;
-            notifySelectionChanged();
-            repaint();
-            return true;
-        }
-
-        private void setSelectedFigurePanelLabelText(String labelText, boolean forceRepaint) {
-            if (selectedFigurePanel == null) {
-                return;
-            }
-
-            if (!selectedFigurePanel.childPanels.isEmpty()) {
-                clearPanelLabel(selectedFigurePanel);
-                notifySelectionChanged();
-                if (forceRepaint) {
-                    repaint();
-                }
-                return;
-            }
-
-            String normalized = labelText == null ? "" : labelText;
-            if (normalized.trim().isEmpty()) {
-                normalized = null;
-            }
-
-            boolean styleUpdated = false;
-            if (normalized != null && forceRepaint) {
-                styleUpdated = captureCurrentTextToolStyleForSelectedLabel();
-            }
-
-            if ((selectedFigurePanel.labelText == null && normalized == null)
-                    || (selectedFigurePanel.labelText != null && selectedFigurePanel.labelText.equals(normalized))) {
-                if (styleUpdated) {
-                    notifySelectionChanged();
-                }
-                if (forceRepaint) {
-                    repaint();
-                }
-                return;
-            }
-
-            selectedFigurePanel.labelText = normalized;
-            if (normalized == null) {
-                clearPanelLabel(selectedFigurePanel);
-            }
-            notifySelectionChanged();
-            if (forceRepaint) {
-                repaint();
-            }
-        }
-
-        private void clearPanelLabel(FigurePanelItem panel) {
-            if (panel == null) {
-                return;
-            }
-            panel.labelText = null;
-            panel.labelOffsetXmm = 0.0;
-            panel.labelOffsetYmm = 0.0;
-            panel.labelFontName = null;
-            panel.labelFontStyle = Font.PLAIN;
-            panel.labelFontSize = 12;
-            panel.labelColorHex = null;
-        }
-
-        private boolean setPanelLabelByItemId(int panelItemId, String label) {
-            FigurePanelItem panel = findFigurePanelByItemId(panelItemId);
-            if (panel == null || !panel.childPanels.isEmpty()) {
-                return false;
-            }
-            String normalized = label == null ? "" : label.trim();
-            if (normalized.isEmpty()) {
-                clearPanelLabel(panel);
-            } else {
-                panel.labelText = normalized;
-                Font currentFont = resolveCurrentTextToolFont();
-                panel.labelFontName = currentFont.getName();
-                panel.labelFontStyle = currentFont.getStyle();
-                panel.labelFontSize = currentFont.getSize();
-                panel.labelColorHex = toHexColor(resolveCurrentTextToolColor());
-            }
-            if (selectedFigurePanel == panel) {
-                notifySelectionChanged();
-            }
-            repaint();
-            return true;
-        }
-
-        private boolean captureCurrentTextToolStyleForSelectedLabel() {
-            if (selectedFigurePanel == null) {
-                return false;
-            }
-
-            Font currentFont = resolveCurrentTextToolFont();
-            Color currentColor = resolveCurrentTextToolColor();
-            String currentColorHex = toHexColor(currentColor);
-
-            boolean changed = false;
-            if (!safeEquals(selectedFigurePanel.labelFontName, currentFont.getName())) {
-                selectedFigurePanel.labelFontName = currentFont.getName();
-                changed = true;
-            }
-            if (selectedFigurePanel.labelFontStyle != currentFont.getStyle()) {
-                selectedFigurePanel.labelFontStyle = currentFont.getStyle();
-                changed = true;
-            }
-            if (selectedFigurePanel.labelFontSize != currentFont.getSize()) {
-                selectedFigurePanel.labelFontSize = currentFont.getSize();
-                changed = true;
-            }
-            if (!safeEquals(selectedFigurePanel.labelColorHex, currentColorHex)) {
-                selectedFigurePanel.labelColorHex = currentColorHex;
-                changed = true;
-            }
-            return changed;
-        }
-
-        private String toHexColor(Color color) {
-            if (color == null) {
-                return "#000000";
-            }
-            return String.format(Locale.US, "#%02X%02X%02X", color.getRed(), color.getGreen(), color.getBlue());
-        }
-
-        private boolean safeEquals(String a, String b) {
-            return a == null ? b == null : a.equals(b);
-        }
-
-        private void setFigurePanelCustomPropertyByItemId(int itemId, String key, String value) {
-            if (key == null || key.trim().isEmpty()) {
-                return;
-            }
-
-            FigurePanelItem target = null;
-            for (FigurePanelItem panel : figurePanels) {
-                if (panel.internalImageId == itemId) {
-                    target = panel;
-                    break;
-                }
-            }
-            if (target == null) {
-                return;
-            }
-
-            if (value == null || value.trim().isEmpty()) {
-                target.customProperties.remove(key);
-            } else {
-                target.customProperties.put(key, value);
-            }
-            notifySelectionChanged();
-            repaint();
-        }
-
-        private boolean selectFigurePanelByItemId(int itemId) {
-            for (FigurePanelItem panel : figurePanels) {
-                if (panel.internalImageId == itemId) {
-                    setSelectedFigurePanel(panel);
-                    return true;
-                }
-            }
-            return false;
-        }
-
-        private void pruneSelectedFigurePanelCustomProperties(java.util.Set<String> allowedKeys) {
-            if (selectedFigurePanel == null || selectedFigurePanel.customProperties == null) {
-                return;
-            }
-            if (allowedKeys == null || allowedKeys.isEmpty()) {
-                if (selectedFigurePanel.customProperties.isEmpty()) {
+            private void setSelectedFigurePanelLabelText(String labelText, boolean forceRepaint) {
+                if (selectedFigurePanel == null) {
                     return;
                 }
-                selectedFigurePanel.customProperties.clear();
+
+                if (!selectedFigurePanel.childPanels.isEmpty()) {
+                    clearPanelLabel(selectedFigurePanel);
+                    notifySelectionChanged();
+                    if (forceRepaint) {
+                        repaint();
+                    }
+                    return;
+                }
+
+                String normalized = labelText == null ? "" : labelText;
+                if (normalized.trim().isEmpty()) {
+                    normalized = null;
+                }
+
+                boolean styleUpdated = false;
+                if (normalized != null && forceRepaint) {
+                    styleUpdated = captureCurrentTextToolStyleForSelectedLabel();
+                }
+
+                if ((selectedFigurePanel.labelText == null && normalized == null)
+                        || (selectedFigurePanel.labelText != null && selectedFigurePanel.labelText.equals(normalized))) {
+                    if (styleUpdated) {
+                        notifySelectionChanged();
+                    }
+                    if (forceRepaint) {
+                        repaint();
+                    }
+                    return;
+                }
+
+                selectedFigurePanel.labelText = normalized;
+                if (normalized == null) {
+                    clearPanelLabel(selectedFigurePanel);
+                }
                 notifySelectionChanged();
-                return;
+                if (forceRepaint) {
+                    repaint();
+                }
             }
 
-            boolean changed = selectedFigurePanel.customProperties.keySet().removeIf(key ->
-                    key == null || (!allowedKeys.contains(key) && !key.startsWith("_scalebar_")));
-            if (changed) {
-                notifySelectionChanged();
+            private void clearPanelLabel(FigurePanelItem panel) {
+                if (panel == null) {
+                    return;
+                }
+                panel.labelText = null;
+                panel.labelOffsetXmm = 0.0;
+                panel.labelOffsetYmm = 0.0;
+                panel.labelFontName = null;
+                panel.labelFontStyle = Font.PLAIN;
+                panel.labelFontSize = 12;
+                panel.labelColorHex = null;
             }
-        }
 
-        private void clearSelectedFigurePanelCustomProperties() {
-            if (selectedFigurePanel == null || selectedFigurePanel.customProperties == null) {
-                return;
+            private boolean setPanelLabelByItemId(int panelItemId, String label) {
+                FigurePanelItem panel = findFigurePanelByItemId(panelItemId);
+                if (panel == null || !panel.childPanels.isEmpty()) {
+                    return false;
+                }
+                String normalized = label == null ? "" : label.trim();
+                if (normalized.isEmpty()) {
+                    clearPanelLabel(panel);
+                } else {
+                    panel.labelText = normalized;
+                    Font currentFont = resolveCurrentTextToolFont();
+                    panel.labelFontName = currentFont.getName();
+                    panel.labelFontStyle = currentFont.getStyle();
+                    panel.labelFontSize = currentFont.getSize();
+                    panel.labelColorHex = toHexColor(resolveCurrentTextToolColor());
+                }
+                if (selectedFigurePanel == panel) {
+                    notifySelectionChanged();
+                }
+                repaint();
+                return true;
             }
 
-            boolean hadCustomProperties = !selectedFigurePanel.customProperties.isEmpty();
-            selectedFigurePanel.customProperties.clear();
+            private boolean captureCurrentTextToolStyleForSelectedLabel() {
+                if (selectedFigurePanel == null) {
+                    return false;
+                }
 
-            // Also clear per-item provider cache that can bypass empty custom props on next render.
-            boolean hadProviderState = selectedFigurePanel.dataSource != null
-                    || selectedFigurePanel.sourceRectCoords != null
-                    || !Double.isNaN(selectedFigurePanel.sourceRectPanelWidthMm)
-                    || !Double.isNaN(selectedFigurePanel.sourceRectPanelHeightMm)
-                    || selectedFigurePanel.imageContent != null
-                    || selectedFigurePanel.svgFragment != null;
-            selectedFigurePanel.dataSource = null;
-            selectedFigurePanel.sourceRectCoords = null;
-            selectedFigurePanel.sourceRectPanelWidthMm = Double.NaN;
-            selectedFigurePanel.sourceRectPanelHeightMm = Double.NaN;
-                selectedFigurePanel.imageData = new DataSource();
-            selectedFigurePanel.imageContent = null;
-                selectedFigurePanel.svgFragment = null;
-            selectedFigurePanel.renderedImageWidthPx = -1;
-            selectedFigurePanel.renderedImageHeightPx = -1;
+                Font currentFont = resolveCurrentTextToolFont();
+                Color currentColor = resolveCurrentTextToolColor();
+                String currentColorHex = toHexColor(currentColor);
 
-            if (hadCustomProperties || hadProviderState) {
+                boolean changed = false;
+                if (!safeEquals(selectedFigurePanel.labelFontName, currentFont.getName())) {
+                    selectedFigurePanel.labelFontName = currentFont.getName();
+                    changed = true;
+                }
+                if (selectedFigurePanel.labelFontStyle != currentFont.getStyle()) {
+                    selectedFigurePanel.labelFontStyle = currentFont.getStyle();
+                    changed = true;
+                }
+                if (selectedFigurePanel.labelFontSize != currentFont.getSize()) {
+                    selectedFigurePanel.labelFontSize = currentFont.getSize();
+                    changed = true;
+                }
+                if (!safeEquals(selectedFigurePanel.labelColorHex, currentColorHex)) {
+                    selectedFigurePanel.labelColorHex = currentColorHex;
+                    changed = true;
+                }
+                return changed;
+            }
+
+            private String toHexColor(Color color) {
+                if (color == null) {
+                    return "#000000";
+                }
+                return String.format(Locale.US, "#%02X%02X%02X", color.getRed(), color.getGreen(), color.getBlue());
+            }
+
+            private boolean safeEquals(String a, String b) {
+                return a == null ? b == null : a.equals(b);
+            }
+
+            private void setFigurePanelCustomPropertyByItemId(int itemId, String key, String value) {
+                if (key == null || key.trim().isEmpty()) {
+                    return;
+                }
+
+                FigurePanelItem target = null;
+                for (FigurePanelItem panel : figurePanels) {
+                    if (panel.internalImageId == itemId) {
+                        target = panel;
+                        break;
+                    }
+                }
+                if (target == null) {
+                    return;
+                }
+
+                if (value == null || value.trim().isEmpty()) {
+                    target.customProperties.remove(key);
+                } else {
+                    target.customProperties.put(key, value);
+                }
                 notifySelectionChanged();
                 repaint();
             }
-        }
 
-        private void updateSelectedFigurePanelBounds(double xMm, double yMm, double widthMm, double heightMm) {
-            if (selectedFigurePanel == null) {
-                return;
+            private boolean selectFigurePanelByItemId(int itemId) {
+                for (FigurePanelItem panel : figurePanels) {
+                    if (panel.internalImageId == itemId) {
+                        setSelectedFigurePanel(panel);
+                        return true;
+                    }
+                }
+                return false;
             }
 
-            if (selectedFigurePanel.parentContainer != null) {
+            private void pruneSelectedFigurePanelCustomProperties(java.util.Set<String> allowedKeys) {
+                if (selectedFigurePanel == null || selectedFigurePanel.customProperties == null) {
+                    return;
+                }
+                boolean changed = selectedFigurePanel.customProperties.keySet().removeIf(key ->
+                        key == null || ((allowedKeys == null || !allowedKeys.contains(key))
+                                && !key.startsWith("_scalebar_")
+                                && !REGION_LIST.equals(key)
+                                && !REGION_POINTS.equals(key)
+                                && !REGION_COLOR.equals(key)
+                                && !REGION_WIDTH.equals(key)));
+                if (changed) {
+                    notifySelectionChanged();
+                }
+            }
+
+            private void clearSelectedFigurePanelCustomProperties() {
+                if (selectedFigurePanel == null || selectedFigurePanel.customProperties == null) {
+                    return;
+                }
+
+                boolean hadCustomProperties = !selectedFigurePanel.customProperties.isEmpty();
+                selectedFigurePanel.customProperties.clear();
+
+                // Also clear per-item provider cache that can bypass empty custom props on next render.
+                boolean hadProviderState = selectedFigurePanel.dataSource != null
+                        || selectedFigurePanel.sourceRectCoords != null
+                        || !Double.isNaN(selectedFigurePanel.sourceRectPanelWidthMm)
+                        || !Double.isNaN(selectedFigurePanel.sourceRectPanelHeightMm)
+                        || selectedFigurePanel.imageContent != null
+                        || selectedFigurePanel.svgFragment != null;
+                selectedFigurePanel.dataSource = null;
+                selectedFigurePanel.sourceRectCoords = null;
+                selectedFigurePanel.sourceRectPanelWidthMm = Double.NaN;
+                selectedFigurePanel.sourceRectPanelHeightMm = Double.NaN;
+                    selectedFigurePanel.imageData = new DataSource();
+                selectedFigurePanel.imageContent = null;
+                    selectedFigurePanel.svgFragment = null;
+                selectedFigurePanel.renderedImageWidthPx = -1;
+                selectedFigurePanel.renderedImageHeightPx = -1;
+
+                if (hadCustomProperties || hadProviderState) {
+                    notifySelectionChanged();
+                    repaint();
+                }
+            }
+
+            private void updateSelectedFigurePanelBounds(double xMm, double yMm, double widthMm, double heightMm) {
+                if (selectedFigurePanel == null) {
+                    return;
+                }
+
+                if (selectedFigurePanel.parentContainer != null) {
+                    double oldWidth = selectedFigurePanel.widthMm;
+                    double oldHeight = selectedFigurePanel.heightMm;
+                    if (selectedFigurePanel.parentContainer.splitOrientation == SplitOrientation.VERTICAL) {
+                        selectedFigurePanel.widthMm = Math.max(MIN_PANEL_SIZE_MM, widthMm);
+                    } else {
+                        selectedFigurePanel.heightMm = Math.max(MIN_PANEL_SIZE_MM, heightMm);
+                    }
+                    clearScaleBarAttachmentOnResize(selectedFigurePanel,
+                            oldWidth,
+                            oldHeight,
+                            selectedFigurePanel.widthMm,
+                            selectedFigurePanel.heightMm);
+                    relayoutContainerDescendants(selectedFigurePanel);
+                    notifySelectionChanged();
+                    repaint();
+                    return;
+                }
+
                 double oldWidth = selectedFigurePanel.widthMm;
                 double oldHeight = selectedFigurePanel.heightMm;
-                if (selectedFigurePanel.parentContainer.splitOrientation == SplitOrientation.VERTICAL) {
-                    selectedFigurePanel.widthMm = Math.max(MIN_PANEL_SIZE_MM, widthMm);
-                } else {
-                    selectedFigurePanel.heightMm = Math.max(MIN_PANEL_SIZE_MM, heightMm);
-                }
+                selectedFigurePanel.xMm = xMm;
+                selectedFigurePanel.yMm = yMm;
+                selectedFigurePanel.widthMm = Math.max(MIN_PANEL_SIZE_MM, widthMm);
+                selectedFigurePanel.heightMm = Math.max(MIN_PANEL_SIZE_MM, heightMm);
                 clearScaleBarAttachmentOnResize(selectedFigurePanel,
                         oldWidth,
                         oldHeight,
@@ -7001,233 +7176,294 @@ public class Fig_Space_ implements PlugIn {
                 relayoutContainerDescendants(selectedFigurePanel);
                 notifySelectionChanged();
                 repaint();
-                return;
             }
 
-            double oldWidth = selectedFigurePanel.widthMm;
-            double oldHeight = selectedFigurePanel.heightMm;
-            selectedFigurePanel.xMm = xMm;
-            selectedFigurePanel.yMm = yMm;
-            selectedFigurePanel.widthMm = Math.max(MIN_PANEL_SIZE_MM, widthMm);
-            selectedFigurePanel.heightMm = Math.max(MIN_PANEL_SIZE_MM, heightMm);
-            clearScaleBarAttachmentOnResize(selectedFigurePanel,
-                    oldWidth,
-                    oldHeight,
-                    selectedFigurePanel.widthMm,
-                    selectedFigurePanel.heightMm);
-            relayoutContainerDescendants(selectedFigurePanel);
-            notifySelectionChanged();
-            repaint();
-        }
-
-        private void renderSelectedFigurePanelContent(FigureContentProvider provider, String typeName, double dpi,
-                boolean headlessViewFinder) {
-            if (selectedFigurePanel == null || provider == null) {
-                return;
-            }
-
-            if (!selectedFigurePanel.childPanels.isEmpty()) {
-                return;
-            }
-
-            final FigurePanelItem targetPanel = selectedFigurePanel;
-
-            int targetWidthPx = Math.max(1, (int) Math.round(targetPanel.widthMm / 25.4 * dpi));
-            int targetHeightPx = Math.max(1, (int) Math.round(targetPanel.heightMm / 25.4 * dpi));
-            boolean canReuseSourceRect = hasCurrentSizedSourceRect(targetPanel);
-            String sourceRectCoordsInput = canReuseSourceRect ? targetPanel.sourceRectCoords : null;
-            if (!canReuseSourceRect) {
-                targetPanel.sourceRectCoords = null;
-                if (targetPanel.imageData != null) {
-                    targetPanel.imageData.setCoords(null, null);
+            private void renderSelectedFigurePanelContent(FigureContentProvider provider, String typeName, double dpi,
+                    boolean headlessViewFinder) {
+                if (selectedFigurePanel == null || provider == null) {
+                    return;
                 }
-            }
 
-            String panelSourcePath = targetPanel.imageData != null
-                    ? targetPanel.imageData.getFilePath()
-                    : targetPanel.dataSource;
+                if (!selectedFigurePanel.childPanels.isEmpty()) {
+                    return;
+                }
 
-            final Object[] input = {
-                    targetPanel.xMm,
-                    targetPanel.yMm,
-                    targetPanel.widthMm,
-                    targetPanel.heightMm,
-                    dpi,
-                    targetWidthPx,
-                    targetHeightPx,
-                    typeName,
-                        panelSourcePath,
-                        sourceRectCoordsInput,
-                        new LinkedHashMap<>(targetPanel.customProperties),
-                        targetPanel.imageData == null ? new DataSource() : targetPanel.imageData.clone(),
-                        headlessViewFinder
-            };
+                final FigurePanelItem targetPanel = selectedFigurePanel;
 
-            Thread renderThread = new Thread(() -> {
-                try {
-                    Object[] output = provider.provide(input);
-                    BufferedImage image = extractImageFromProviderOutput(output);
-                    DataSource imageData = extractDataSourceObjectFromProviderOutput(output);
-                    String dataSource = extractDataSourceFromProviderOutput(output);
-                    String sourceRectCoords = extractSourceRectFromProviderOutput(output);
-                    String svgFragment = extractSvgFragmentFromProviderOutput(output);
-                    Dimension panelSizePx = extractPanelSizeFromProviderOutput(output);
-                    Map<String, String> returnedProperties = extractCustomPropertiesFromProviderOutput(output);
-                    SwingUtilities.invokeLater(() -> {
-                        if (!figurePanels.contains(targetPanel)) {
-                            return;
-                        }
-                        if (image != null) {
-                            targetPanel.imageContent = image;
-                            targetPanel.typeName = typeName;
-                            if (panelSizePx != null && dpi > 0.0) {
-                                double widthMm = panelSizePx.width * 25.4 / dpi;
-                                double heightMm = panelSizePx.height * 25.4 / dpi;
-                                targetPanel.widthMm = Math.max(MIN_PANEL_SIZE_MM, widthMm);
-                                targetPanel.heightMm = Math.max(MIN_PANEL_SIZE_MM, heightMm);
+                int targetWidthPx = Math.max(1, (int) Math.round(targetPanel.widthMm / 25.4 * dpi));
+                int targetHeightPx = Math.max(1, (int) Math.round(targetPanel.heightMm / 25.4 * dpi));
+                boolean canReuseSourceRect = hasCurrentSizedSourceRect(targetPanel);
+                String sourceRectCoordsInput = canReuseSourceRect ? targetPanel.sourceRectCoords : null;
+                if (!canReuseSourceRect) {
+                    targetPanel.sourceRectCoords = null;
+                    if (targetPanel.imageData != null) {
+                        targetPanel.imageData.setCoords(null, null);
+                    }
+                }
+
+                String panelSourcePath = targetPanel.imageData != null
+                        ? targetPanel.imageData.getFilePath()
+                        : targetPanel.dataSource;
+
+                final Object[] input = {
+                        targetPanel.xMm,
+                        targetPanel.yMm,
+                        targetPanel.widthMm,
+                        targetPanel.heightMm,
+                        dpi,
+                        targetWidthPx,
+                        targetHeightPx,
+                        typeName,
+                            panelSourcePath,
+                            sourceRectCoordsInput,
+                            new LinkedHashMap<>(targetPanel.customProperties),
+                            targetPanel.imageData == null ? new DataSource() : targetPanel.imageData.clone(),
+                            headlessViewFinder
+                };
+
+                final Runnable finishWaiting = renderWaitOverlay.beginRender();
+                Thread renderThread = new Thread(() -> {
+                    try {
+                        Object[] output = provider.provide(input);
+                        BufferedImage image = extractImageFromProviderOutput(output);
+                        DataSource imageData = extractDataSourceObjectFromProviderOutput(output);
+                        String dataSource = extractDataSourceFromProviderOutput(output);
+                        String sourceRectCoords = extractSourceRectFromProviderOutput(output);
+                        String svgFragment = extractSvgFragmentFromProviderOutput(output);
+                        Dimension panelSizePx = extractPanelSizeFromProviderOutput(output);
+                        Map<String, String> returnedProperties = extractCustomPropertiesFromProviderOutput(output);
+                        SwingUtilities.invokeLater(() -> {
+                            if (!figurePanels.contains(targetPanel)) {
+                                return;
                             }
-                            if (dpi > 0.0) {
-                                targetPanel.renderedImageWidthPx = Math.max(1,
-                                        (int) Math.round(targetPanel.widthMm / 25.4 * dpi));
-                                targetPanel.renderedImageHeightPx = Math.max(1,
-                                        (int) Math.round(targetPanel.heightMm / 25.4 * dpi));
-                            } else {
-                                targetPanel.renderedImageWidthPx = Math.max(1, image.getWidth());
-                                targetPanel.renderedImageHeightPx = Math.max(1, image.getHeight());
-                            }
-                            targetPanel.svgFragment = svgFragment;
-                            if (returnedProperties != null) {
-                                targetPanel.customProperties.putAll(returnedProperties);
-                            }
-                            if (dataSource != null) {
-                                targetPanel.dataSource = dataSource;
-                            }
-                            if (imageData != null) {
-                                targetPanel.imageData = imageData.clone();
-                            } else if (dataSource != null) {
-                                if (targetPanel.imageData == null) {
-                                    targetPanel.imageData = new DataSource();
+                            if (image != null) {
+                                targetPanel.imageContent = image;
+                                targetPanel.typeName = typeName;
+                                if (panelSizePx != null && dpi > 0.0) {
+                                    double widthMm = panelSizePx.width * 25.4 / dpi;
+                                    double heightMm = panelSizePx.height * 25.4 / dpi;
+                                    targetPanel.widthMm = Math.max(MIN_PANEL_SIZE_MM, widthMm);
+                                    targetPanel.heightMm = Math.max(MIN_PANEL_SIZE_MM, heightMm);
                                 }
-                                assignDataSourcePath(targetPanel.imageData, dataSource);
-                            }
-                            if (sourceRectCoords != null) {
-                                targetPanel.sourceRectCoords = sourceRectCoords;
-                                targetPanel.sourceRectPanelWidthMm = targetPanel.widthMm;
-                                targetPanel.sourceRectPanelHeightMm = targetPanel.heightMm;
-                                if (targetPanel.imageData != null) {
-                                    double[][] coords = parseSourceRectCoords(sourceRectCoords);
-                                    if (coords != null) {
-                                        targetPanel.imageData.setCoords(coords[0], coords[1]);
+                                if (dpi > 0.0) {
+                                    targetPanel.renderedImageWidthPx = Math.max(1,
+                                            (int) Math.round(targetPanel.widthMm / 25.4 * dpi));
+                                    targetPanel.renderedImageHeightPx = Math.max(1,
+                                            (int) Math.round(targetPanel.heightMm / 25.4 * dpi));
+                                } else {
+                                    targetPanel.renderedImageWidthPx = Math.max(1, image.getWidth());
+                                    targetPanel.renderedImageHeightPx = Math.max(1, image.getHeight());
+                                }
+                                targetPanel.svgFragment = svgFragment;
+                                if (returnedProperties != null) {
+                                    targetPanel.customProperties.putAll(returnedProperties);
+                                }
+                                if (dataSource != null) {
+                                    targetPanel.dataSource = dataSource;
+                                }
+                                if (imageData != null) {
+                                    targetPanel.imageData = imageData.clone();
+                                } else if (dataSource != null) {
+                                    if (targetPanel.imageData == null) {
+                                        targetPanel.imageData = new DataSource();
+                                    }
+                                    assignDataSourcePath(targetPanel.imageData, dataSource);
+                                }
+                                if (sourceRectCoords != null) {
+                                    targetPanel.sourceRectCoords = sourceRectCoords;
+                                    targetPanel.sourceRectPanelWidthMm = targetPanel.widthMm;
+                                    targetPanel.sourceRectPanelHeightMm = targetPanel.heightMm;
+                                    if (targetPanel.imageData != null) {
+                                        double[][] coords = parseSourceRectCoords(sourceRectCoords);
+                                        if (coords != null) {
+                                            targetPanel.imageData.setCoords(coords[0], coords[1]);
+                                        }
                                     }
                                 }
+                                if (selectedFigurePanel == targetPanel) {
+                                    notifySelectionChanged();
+                                }
+                                repaint();
+                                if (!headlessViewFinder
+                                        && targetPanel.linkGroupId > 0
+                                        && isFigureJPanel(targetPanel)
+                                        && linkedViewUpdateListener != null) {
+                                    linkedViewUpdateListener.linkedViewUpdated(targetPanel.internalImageId);
+                                }
+                            } else {
+                                System.err.println("Fig_Space render: provider returned no image for type " + typeName);
                             }
-                            if (selectedFigurePanel == targetPanel) {
-                                notifySelectionChanged();
-                            }
-                            repaint();
-                            if (!headlessViewFinder
-                                    && targetPanel.linkGroupId > 0
-                                    && isFigureJPanel(targetPanel)
-                                    && linkedViewUpdateListener != null) {
-                                linkedViewUpdateListener.linkedViewUpdated(targetPanel.internalImageId);
-                            }
-                        } else {
-                            System.err.println("Fig_Space render: provider returned no image for type " + typeName);
-                        }
-                    });
-                } catch (Throwable ex) {
-                    ex.printStackTrace();
-                    SwingUtilities.invokeLater(() -> JOptionPane.showMessageDialog(
-                            this,
-                            "Rendering failed:\n" + ex.getMessage(),
-                            "Render Failed",
-                            JOptionPane.ERROR_MESSAGE));
+                        });
+                    } catch (Throwable ex) {
+                        ex.printStackTrace();
+                        SwingUtilities.invokeLater(() -> {
+                            finishWaiting.run();
+                            JOptionPane.showMessageDialog(this,
+                                    "Rendering failed:\n" + ex.getMessage(),
+                                    "Render Failed", JOptionPane.ERROR_MESSAGE);
+                        });
+                    }
+                    finally {
+                        finishWaiting.run();
+                    }
+                }, "fig-space-render");
+                renderThread.setDaemon(true);
+                try {
+                    renderThread.start();
+                } catch (RuntimeException | Error ex) {
+                    finishWaiting.run();
+                    throw ex;
                 }
-            }, "fig-space-render");
-            renderThread.setDaemon(true);
-            renderThread.start();
-        }
+            }
 
-        private BufferedImage extractImageFromProviderOutput(Object[] output) {
-            if (output == null) {
+            private BufferedImage extractImageFromProviderOutput(Object[] output) {
+                if (output == null) {
+                    return null;
+                }
+                for (Object value : output) {
+                    if (value instanceof BufferedImage) {
+                        return (BufferedImage) value;
+                    }
+                }
                 return null;
             }
-            for (Object value : output) {
-                if (value instanceof BufferedImage) {
-                    return (BufferedImage) value;
-                }
-            }
-            return null;
-        }
 
-        private Map<String, String> extractCustomPropertiesFromProviderOutput(Object[] output) {
-            if (output == null) {
-                return null;
-            }
-            for (Object value : output) {
-                if (!(value instanceof Map)) {
-                    continue;
+            private Map<String, String> extractCustomPropertiesFromProviderOutput(Object[] output) {
+                if (output == null) {
+                    return null;
                 }
-                Map<?, ?> raw = (Map<?, ?>) value;
-                Map<String, String> result = new LinkedHashMap<>();
-                for (Map.Entry<?, ?> entry : raw.entrySet()) {
-                    if (entry.getKey() == null || entry.getValue() == null) {
+                for (Object value : output) {
+                    if (!(value instanceof Map)) {
                         continue;
                     }
-                    String key = entry.getKey().toString().trim();
-                    if (!key.isEmpty()) {
-                        result.put(key, entry.getValue().toString());
+                    Map<?, ?> raw = (Map<?, ?>) value;
+                    Map<String, String> result = new LinkedHashMap<>();
+                    for (Map.Entry<?, ?> entry : raw.entrySet()) {
+                        if (entry.getKey() == null || entry.getValue() == null) {
+                            continue;
+                        }
+                        String key = entry.getKey().toString().trim();
+                        if (!key.isEmpty()) {
+                            result.put(key, entry.getValue().toString());
+                        }
+                    }
+                    return result;
+                }
+                return null;
+            }
+
+            private String extractDataSourceFromProviderOutput(Object[] output) {
+                if (output == null) {
+                    return null;
+                }
+                for (Object value : output) {
+                    if (!(value instanceof String)) {
+                        continue;
+                    }
+                    String text = (String) value;
+                    if (text.startsWith("datasource:")) {
+                        String path = text.substring("datasource:".length()).trim();
+                        return path.isEmpty() ? null : path;
                     }
                 }
-                return result;
-            }
-            return null;
-        }
-
-        private String extractDataSourceFromProviderOutput(Object[] output) {
-            if (output == null) {
                 return null;
             }
-            for (Object value : output) {
-                if (!(value instanceof String)) {
-                    continue;
-                }
-                String text = (String) value;
-                if (text.startsWith("datasource:")) {
-                    String path = text.substring("datasource:".length()).trim();
-                    return path.isEmpty() ? null : path;
-                }
-            }
-            return null;
-        }
 
-        private DataSource extractDataSourceObjectFromProviderOutput(Object[] output) {
-            if (output == null) {
+            private DataSource extractDataSourceObjectFromProviderOutput(Object[] output) {
+                if (output == null) {
+                    return null;
+                }
+                for (Object value : output) {
+                    if (value instanceof DataSource) {
+                        return (DataSource) value;
+                    }
+                }
                 return null;
             }
-            for (Object value : output) {
-                if (value instanceof DataSource) {
-                    return (DataSource) value;
+
+            private void assignDataSourcePath(DataSource dataSource, String path) {
+                if (dataSource == null || path == null || path.trim().isEmpty()) {
+                    return;
+                }
+                String trimmed = path.trim();
+                int unix = trimmed.lastIndexOf('/');
+                int windows = trimmed.lastIndexOf('\\');
+                int split = Math.max(unix, windows);
+                if (split < 0) {
+                    dataSource.setFileDirectory("");
+                    dataSource.setFileName(trimmed);
+                    return;
+                }
+                dataSource.setFileDirectory(trimmed.substring(0, split + 1));
+                dataSource.setFileName(trimmed.substring(split + 1));
+            }
+
+            private void clearSourceRegionOverlay(int panelItemId) {
+                FigurePanelItem panel = findFigurePanelByItemId(panelItemId);
+                if (panel == null) return;
+                panel.sourceRegions.clear();
+                panel.storeSourceRegions();
+                notifySelectionChanged();
+                repaint();
+            }
+
+            private boolean addSourceRegionOverlay(int panelItemId, double[][] region) {
+                FigurePanelItem panel = findFigurePanelByItemId(panelItemId);
+                double[][] source = getPanelSourceRegion(panelItemId);
+                if (panel == null || source == null || region == null) return false;
+                // Viewfinder order: top-left, bottom-left, bottom-right, top-right.
+                double ax = source[0][3] - source[0][0];
+                double ay = source[1][3] - source[1][0];
+                double bx = source[0][1] - source[0][0];
+                double by = source[1][1] - source[1][0];
+                double determinant = ax * by - ay * bx;
+                if (!Double.isFinite(determinant) || Math.abs(determinant) < 1e-12) return false;
+                StringBuilder points = new StringBuilder();
+                for (int i = 0; i < 4; i++) {
+                    double dx = region[0][i] - source[0][0];
+                    double dy = region[1][i] - source[1][0];
+                    double u = (dx * by - dy * bx) / determinant;
+                    double v = (ax * dy - ay * dx) / determinant;
+                    if (!Double.isFinite(u) || !Double.isFinite(v)) return false;
+                    if (i > 0) points.append(';');
+                    points.append(u).append(',').append(v);
+                }
+                Map<String, String> overlay = new LinkedHashMap<>();
+                overlay.put(REGION_POINTS, points.toString());
+                overlay.put(REGION_COLOR, String.format(Locale.ROOT, "#%06x",
+                        Toolbar.getForegroundColor().getRGB() & 0xffffff));
+                overlay.put(REGION_WIDTH, Double.toString(
+                        Math.max(1, ij.gui.Line.getWidth()) * panel.widthMm / Math.hypot(ax, ay)));
+                panel.getSourceRegions().add(overlay);
+                panel.storeSourceRegions();
+                repaint();
+                return true;
+            }
+
+            private void drawSourceRegionOverlay(Graphics2D graphics, FigurePanelItem panel) {
+                if (!panel.childPanels.isEmpty()) return;
+                for (Map<String, String> region : panel.getSourceRegions()) {
+                double[][] points = sourceRegionPoints(region);
+                if (points == null) continue;
+                Rectangle bounds = panelToPixelRect(panel);
+                Graphics2D g = (Graphics2D) graphics.create();
+                try {
+                    g.clip(bounds);
+                    java.awt.geom.Path2D.Double polygon = new java.awt.geom.Path2D.Double();
+                    for (int i = 0; i < 4; i++) {
+                        double x = bounds.x + points[0][i] * bounds.width;
+                        double y = bounds.y + points[1][i] * bounds.height;
+                        if (i == 0) polygon.moveTo(x, y); else polygon.lineTo(x, y);
+                    }
+                    polygon.closePath();
+                    g.setColor(Color.decode(region.get(REGION_COLOR)));
+                    double widthMm = Double.parseDouble(region.get(REGION_WIDTH));
+                    g.setStroke(new BasicStroke((float) (widthMm * bounds.width / panel.widthMm)));
+                    g.draw(polygon);
+                } finally {
+                    g.dispose();
                 }
             }
-            return null;
-        }
-
-        private void assignDataSourcePath(DataSource dataSource, String path) {
-            if (dataSource == null || path == null || path.trim().isEmpty()) {
-                return;
-            }
-            String trimmed = path.trim();
-            int unix = trimmed.lastIndexOf('/');
-            int windows = trimmed.lastIndexOf('\\');
-            int split = Math.max(unix, windows);
-            if (split < 0) {
-                dataSource.setFileDirectory("");
-                dataSource.setFileName(trimmed);
-                return;
-            }
-            dataSource.setFileDirectory(trimmed.substring(0, split + 1));
-            dataSource.setFileName(trimmed.substring(split + 1));
         }
 
         private double[][] getPanelSourceRegion(int panelItemId) {
@@ -8533,6 +8769,30 @@ public class Fig_Space_ implements PlugIn {
             private double sourceRectPanelWidthMm;
             private double sourceRectPanelHeightMm;
             private DataSource imageData;
+            private final ArrayList<Map<String, String>> sourceRegions = new ArrayList<>();
+
+            private ArrayList<Map<String, String>> getSourceRegions() {
+                // Rehydrate from properties so snapshots, copies, and XML use the same state.
+                sourceRegions.clear();
+                sourceRegions.addAll(readSourceRegions(customProperties));
+                return sourceRegions;
+            }
+
+            private void storeSourceRegions() {
+                StringBuilder encoded = new StringBuilder();
+                for (Map<String, String> region : sourceRegions) {
+                    if (encoded.length() > 0) encoded.append('|');
+                    encoded.append(region.get(REGION_POINTS)).append('~')
+                            .append(region.get(REGION_COLOR)).append('~')
+                            .append(region.get(REGION_WIDTH));
+                }
+                customProperties.remove(REGION_POINTS);
+                customProperties.remove(REGION_COLOR);
+                customProperties.remove(REGION_WIDTH);
+                if (sourceRegions.isEmpty()) customProperties.remove(REGION_LIST);
+                else customProperties.put(REGION_LIST, encoded.toString());
+            }
+
             private Map<String, String> customProperties;
             private BufferedImage imageContent;
             private String labelText;

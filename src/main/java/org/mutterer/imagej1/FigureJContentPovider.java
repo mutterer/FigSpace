@@ -42,21 +42,6 @@ import javax.swing.SwingUtilities;
 
 public class FigureJContentPovider implements FigureContentProvider, PlugIn {
 
-    private final double[][] highlightSourceRegion;
-    private final java.awt.Color highlightColor;
-    private final int highlightLineWidth;
-
-    public FigureJContentPovider() {
-        this(null, null);
-    }
-
-    FigureJContentPovider(double[][] sourceRegion, java.awt.Color color) {
-        highlightSourceRegion = sourceRegion == null ? null
-                : new double[][] { sourceRegion[0].clone(), sourceRegion[1].clone() };
-        highlightColor = color;
-        highlightLineWidth = Line.getWidth();
-    }
-
     private static final String KEY_SOURCE_FILE = "sourceFile";
     private static final String KEY_INTERPOLATION = "interpolation";
     private static final String KEY_SCALEBAR_SIZE = "scalebar_size";
@@ -198,36 +183,15 @@ public class FigureJContentPovider implements FigureContentProvider, PlugIn {
                 inputDataSource.setActChs(getActiveChannels(imp));
                 captureCompositeDisplayState(imp, inputDataSource);
 
-            // Draw into the displayed RGB copy so foreground colors also work for
-            // grayscale/composite sources without changing their pixels or metadata.
-            ImagePlus renderImage = imp;
-            if (highlightSourceRegion != null) {
-                BufferedImage highlighted = captureDisplayedImage(imp);
-                Graphics2D graphics = highlighted.createGraphics();
-                try {
-                    java.awt.geom.Path2D.Double polygon = new java.awt.geom.Path2D.Double();
-                    polygon.moveTo(highlightSourceRegion[0][0], highlightSourceRegion[1][0]);
-                    for (int i = 1; i < highlightSourceRegion[0].length; i++) {
-                        polygon.lineTo(highlightSourceRegion[0][i], highlightSourceRegion[1][i]);
-                    }
-                    polygon.closePath();
-                    graphics.setColor(highlightColor);
-                    graphics.setStroke(new java.awt.BasicStroke(highlightLineWidth));
-                    graphics.draw(polygon);
-                } finally {
-                    graphics.dispose();
-                }
-                renderImage = new ImagePlus(imp.getTitle(), highlighted);
-            }
             transformed = transformUsingImageScience(
-                    renderImage,
+                    imp,
                     selection,
                     targetWidthPx,
                     targetHeightPx,
                     interpolation);
             if (transformed == null) {
                 Rectangle croppedBounds = cropBoundsToAspectRatio(selection.bounds, targetWidthPx, targetHeightPx);
-                BufferedImage displayedImage = captureDisplayedImage(renderImage);
+                BufferedImage displayedImage = captureDisplayedImage(imp);
                 BufferedImage sourceImage = displayedImage.getSubimage(
                         croppedBounds.x, croppedBounds.y, croppedBounds.width, croppedBounds.height);
                 transformed = scaleToSize(sourceImage, targetWidthPx, targetHeightPx, interpolation);
