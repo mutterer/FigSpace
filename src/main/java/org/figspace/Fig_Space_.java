@@ -5815,6 +5815,11 @@ public class Fig_Space_ implements PlugIn {
             }
 
             private void fitBoundsInViewport(JViewport viewport, double minXmm, double minYmm,
+                    double maxXmm, double maxYmm) {
+                fitBoundsInViewport(viewport, minXmm, minYmm, maxXmm, maxYmm, false, () -> { });
+            }
+
+            private void fitBoundsInViewport(JViewport viewport, double minXmm, double minYmm,
                     double maxXmm, double maxYmm, boolean easing, Runnable finished) {
                 stopViewTransition();
                 if (viewport == null) { finished.run(); return; }
