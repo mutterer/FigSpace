@@ -12,4 +12,6 @@ dependencies:
     - matplotlib
     - seaborn
     - requests
+    - qrcode
+    - scikit-image
     

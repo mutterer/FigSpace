@@ -18,15 +18,184 @@ Reference link:
 - For FigureJ panels, pick Source Image File and click Render.
 - Move or resize selected items with mouse drag.
 
-## Using from macros
-- `public static String createPanel(String x, String y, String w, String h)`
-- `public static String getPanelIds()`
-- `public static String getPanelBounds(String id)`
-- `public static String adjustPanel(String id, String x, String y, String w, String h)`
-- `public static String setPanelLabel(String id, String label)`
-- `public static String resetView()`
-- `public static String assignImage(String id, String filepath)`
-- `public static String setLabelFont(String fontName, String fontSize, String fontStyle)`
+
+## Text panels
+
+Choose **Text** as the panel type. Enter Markdown in **Text (Markdown)** in
+Item Properties, or click **Edit** to use the Editor. Click **Render** to update
+the panel. The Editor's Update action saves the text; its Render action also
+updates the canvas.
+
+Text supports paragraphs, Markdown line breaks (two trailing spaces or a
+backslash), H1–H6 headings, bold, italic, strikethrough (`~~text~~`), ordered and
+unordered lists, nested lists, inline code, fenced code blocks, blockquotes,
+hyperlinks, horizontal rules, and pipe tables. Raw HTML and embedded images are
+not supported. Long text wraps to the rectangle width; overflow below its height
+is clipped. Resize the panel and render again to reflow the text.
+
+The panel captures the font family, base size, and bold/italic style from ImageJ's
+Fonts dialog when Text is first selected. These settings are saved with the
+panel. Clicking Render in Item Properties or the Editor captures the current
+ImageJ font settings again. Font size is interpreted in points and scales with
+the figure DPI.
+
+SVG exports retain positioned, styled SVG text elements that can be edited with
+Inkscape's Text tool. Wrapped lines and styled runs have fixed positions; editing
+the exported SVG does not reflow the original Markdown paragraph. Exported
+HTTP(S), mailto, and fragment links retain their targets.
+
+## FigScripts
+
+FigScripts are ImageJ macros that can call the Fig_Space methods listed above
+directly by name. Standard ImageJ macro functions, variables, loops, and user-defined
+functions remain available.
+
+### Available functions
+
+Positions and sizes are in millimetres. Pass numeric arguments as strings, using
+quoted numbers or `d2s(...)`. Panel IDs are returned as strings. Commands return nothing on success; a failure
+shows a macro error and stops the script. The two query functions below return
+arrays in figscripts.
+
+**`id = addPanel(x, y, w, h)`**
+
+Creates and selects a panel and returns its ID.
+
+**`id = addText(x, y, mdtext)`**
+
+Creates and selects a Text panel at `(x, y)` in millimetres. Its width and height
+fit the rendered Markdown content, using the current ImageJ font settings.
+Paragraphs use their natural width without automatic wrapping; explicit Markdown
+line breaks and paragraph breaks increase the height. The position is unchanged.
+Returns the panel ID with the fitted bounds and rendered content already available.
+
+```javascript
+text = addText(10, 15, "# Results\n\n**Bold** and *italic* text.");
+```
+
+**`id = addText(x, y, w, h, mdtext)`**
+
+Creates and selects a Text panel in the supplied rectangle (all dimensions in
+millimetres), stores the Markdown, and starts rendering. Text wraps to `w` and
+clips at `h`.
+
+```javascript
+text = addText(10, 15, 80, 35, "# Results\n\nText flows within this rectangle.");
+```
+
+Both forms capture the current ImageJ font settings and return the panel ID.
+Java callers can use matching `double`-coordinate overloads returning an integer
+ID, or the string-argument overloads used by ImageJ macros.
+
+**`id = addPage(x, y, w, h)`**
+
+Creates and selects a Page panel at the supplied position and size; returns its ID.
+
+**`id = addPage()`**
+
+Adds a page of the same size 5 mm right of the last-created remaining page, at the same Y position. Creates A4 at the origin if no page exists. Returns its ID.
+
+**`ids = getPanelIds()`**
+
+Returns an array of panel ID strings, including pages. Example: `ids = getPanelIds();`.
+
+**`bounds = getPanelBounds(id)`**
+
+Returns an array of floating-point numbers in millimetres, in the order `[x, y, width, height]`. Example: `bounds = getPanelBounds(ids[0]);`.
+
+**`adjustPanel(id, x, y, w, h)`**
+
+Changes a panel's position and size.
+
+**`setPanelLabel(id, label)`**
+
+Changes the panel label.
+
+**`setLabelFont(fontName, fontSize, fontStyle)`**
+
+Sets ImageJ's text font used for labels, for example `setLabelFont("SansSerif", 12, "bold");`.
+
+**`assignImage(id)`**
+
+Renders the current ImageJ image into the panel using Active Image.
+
+**`assignImage(id, filepath)`**
+
+Assigns an image file to the panel using FigureJ.
+
+**`clearFigure()`**
+
+Clears panels, guides, and figure settings without prompting and preserves macro tabs.
+
+**`exportFigure(svgpath)`**
+
+Exports the figure as SVG without prompting, adding `.svg` if needed and overwriting an existing file.
+
+**`setView(id)`**
+
+Fits the viewport to the specified panel or page, using the same 32-pixel margins
+and zoom limits as Reset View. Example: `setView(ids[0]);`. Returns nothing;
+Use `setView(0)` as shorthand for `resetView()`. An invalid ID or missing figure raises a macro error.
+
+**`setView(id, easing_boolean)`**
+
+With `true`, smoothly pans and zooms from the current view to the panel or page
+in 350 ms, using the same margins as `setView(id)`. With `false`, fits immediately.
+FigScripts wait for the transition to finish before continuing, so successive
+calls animate in sequence. Example: `setView(ids[0], true);`. Use `setView(0, true)`
+to smoothly return to the whole-figure overview.
+
+**`resetView()`**
+
+Fits the figure panels into the viewport.
+
+
+### Running and editing scripts
+
+1. Click **Editor** in the Fig_Space toolbar.
+2. Click **New FigScript Macro** to create a macro tab starting with `//@FigScript v=0.2.5` (using the running Fig_Space version).
+3. Write your macro, then click **Run** immediately beside the New button.
+
+For example, open an image in ImageJ, then run:
+
+```javascript
+//@FigScript v=0.2.5
+panel = addPanel(0, 0, 60, 40);
+setPanelLabel(panel, "A");
+assignImage(panel);
+resetView();
+```
+
+Use `assignImage(panel, "/path/to/image.tif")` to assign an image file instead.
+Pass arguments according to the String signatures above, using quoted numbers or
+`d2s(...)` for numeric expressions.
+
+**Run** checks the first line for `//@FigScript v=<version>`. FigScript runs only
+when the running Fig_Space version is at least the requested version, comparing
+numeric version components. A malformed version in a `//@FigScript v=` header
+blocks execution with an error. Without a versioned FigScript header
+on the first line, the text runs as a standard Fiji macro, without shorthand
+expansion (including scripts with the old `//@FigScript` header). New tabs use the currently running version in their header.
+
+For a compatible FigScript, **Run** uses ImageJ's `MacroRunner`. Before execution, it
+expands direct Fig_Space calls into matching `call(...)` statements in a temporary
+copy. For example, `assignImage(panel)` becomes
+`call("org.figspace.Fig_Space_.assignImage", panel)`. The edited and saved
+source stays unchanged. Strings, comments, and existing `call(...)` statements are
+preserved.
+
+In figscripts, `ids = getPanelIds();` returns an array of ID strings.
+`bounds = getPanelBounds(id);` returns an array of floating-point numbers,
+converting each element with `parseFloat` before returning it. Bounds contain
+`[x, y, width, height]` in millimetres and can be used directly in arithmetic.
+Regular ImageJ `call(...)` and Java callers still receive the original
+semicolon-separated strings.
+
+**Open** is always enabled and loads each script into a new macro tab. **Save** saves its current text,
+asking for a file on the first save; **File > Save As...** saves to another file.
+Run, Save, and Save As are enabled only when a FigScript macro tab is active.
+They are disabled for figure-panel code and information tabs; panel code uses
+**Update** and **Render**. Macro tabs remain open when the figure is cleared.
 
 ## Main controls
 - Figure:
@@ -74,7 +243,7 @@ You can add your own panel content source by implementing a `FigureContentProvid
 
 ### 1) Implement the provider class
 - Add a Java class under your source tree (for example under `src/main/java` or an external provider module).
-- Implement `org.mutterer.imagej1.FigureContentProvider`.
+- Implement `org.figspace.FigureContentProvider`.
 - Required methods:
   - `getTypeName()`: display name shown in the Item `Type` combo.
   - `getCustomProperties()`: list of `ProviderProperty` entries that drive the dynamic UI controls.
@@ -94,13 +263,13 @@ You can add your own panel content source by implementing a `FigureContentProvid
 
 ### 3) Register the provider with ServiceLoader
 - Add a service file at:
-  - `META-INF/services/org.mutterer.imagej1.FigureContentProvider`
+  - `META-INF/services/org.figspace.FigureContentProvider`
 - Put the fully qualified class name of your provider on its own line.
 - Example project locations in this repository:
-  - `src/main/resources/META-INF/services/org.mutterer.imagej1.FigureContentProvider`
-  - `src/external-providers/napari/resources/META-INF/services/org.mutterer.imagej1.FigureContentProvider`
-  - `src/external-providers/sine-wave/resources/META-INF/services/org.mutterer.imagej1.FigureContentProvider`
-  - `src/external-providers/vizarr/resources/META-INF/services/org.mutterer.imagej1.FigureContentProvider`
+  - `src/main/resources/META-INF/services/org.figspace.FigureContentProvider`
+  - `src/external-providers/napari/resources/META-INF/services/org.figspace.FigureContentProvider`
+  - `src/external-providers/sine-wave/resources/META-INF/services/org.figspace.FigureContentProvider`
+  - `src/external-providers/vizarr/resources/META-INF/services/org.figspace.FigureContentProvider`
 
 The external provider examples are organized as independent source trees:
 

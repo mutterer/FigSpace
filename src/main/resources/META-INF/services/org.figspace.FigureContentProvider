@@ -1,0 +1,6 @@
+org.figspace.FigureJContentPovider
+org.figspace.IJMacroContentProvider
+org.figspace.MatplotlibContentProvider
+org.figspace.RScriptContentProvider
+org.figspace.PlainColorContentProvider
+org.figspace.TextContentProvider

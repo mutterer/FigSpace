@@ -83,8 +83,8 @@ else
   rm -rf "$DEST_DIR/.git" "$DEST_DIR/target" "$DEST_DIR/build" "$DEST_DIR/dist"
 fi
 
-ASTEROIDS_JAVA_REL="src/main/java/org/mutterer/imagej1/Asteroids_.java"
-NEW_JAVA_REL="src/main/java/org/mutterer/imagej1/${CLASS_NAME}.java"
+ASTEROIDS_JAVA_REL="src/main/java/org/figspace/Asteroids_.java"
+NEW_JAVA_REL="src/main/java/org/figspace/${CLASS_NAME}.java"
 
 if [[ ! -f "$DEST_DIR/$ASTEROIDS_JAVA_REL" ]]; then
   echo "ERROR: Expected template java file missing: $ASTEROIDS_JAVA_REL" >&2
@@ -100,7 +100,7 @@ cat > "$DEST_DIR/scripts/plugin.env" <<EOF
 # Shared plugin metadata for build/deploy scripts.
 # Override IMAGEJ_PLUGINS_DIR from your shell if needed.
 PROJECT_DISPLAY_NAME="$ARTIFACT_ID"
-PLUGIN_PACKAGE="org.mutterer.imagej1"
+PLUGIN_PACKAGE="org.figspace"
 PLUGIN_CLASS="$CLASS_NAME"
 PLUGIN_MENU_PATH="Plugins>Games"
 PLUGIN_MENU_LABEL="$MENU_LABEL"
@@ -109,7 +109,7 @@ IMAGEJ_PLUGINS_DIR="\${IMAGEJ_PLUGINS_DIR:-\$HOME/ImageJ/plugins}"
 EOF
 
 cat > "$DEST_DIR/src/main/resources/plugins.config" <<EOF
-Plugins>Games, "$MENU_LABEL", org.mutterer.imagej1.$CLASS_NAME
+Plugins>Games, "$MENU_LABEL", org.figspace.$CLASS_NAME
 EOF
 
 sed -i "s/<artifactId>asteroids-game<\//<artifactId>${ARTIFACT_ID}<\//" "$DEST_DIR/pom.xml"
@@ -131,7 +131,7 @@ Generated from the overlay_tricks template.
 ## Metadata
 
 - Menu: Plugins>Games > ${MENU_LABEL}
-- Class: org.mutterer.imagej1.${CLASS_NAME}
+- Class: org.figspace.${CLASS_NAME}
 - Jar: ${JAR_NAME}
 EOF
 

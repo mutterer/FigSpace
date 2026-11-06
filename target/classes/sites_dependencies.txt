@@ -1,5 +1,0 @@
-# One Fiji update-site name per line. Names are matched case-insensitively.
-Bio-Formats
-BigVolumeBrowser
-3Dscript
-ImageScience

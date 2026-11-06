@@ -111,9 +111,28 @@ resolve_ij_jar() {
   return 1
 }
 
+# Match the artifact name, not a broad prefix (e.g. flexmark vs flexmark-util).
+resolve_fiji_dependency() {
+  local filename="$1" artifact candidate
+  artifact="$(printf '%s' "$filename" | sed -E 's/-[0-9].*//')"
+  [[ -n "$FIJI_JARS_DIR" && -d "$FIJI_JARS_DIR" ]] || return 1
+  candidate="$(find "$FIJI_JARS_DIR" -maxdepth 1 -type f -name "$artifact-[0-9]*.jar" | sort -V | tail -n 1)"
+  [[ -n "$candidate" ]] || return 1
+  printf '%s' "$candidate"
+}
+
+FIJI_DEPENDENCY_CP=""
+
 ensure_jar() {
   local url="$1"
-  local destination="$2"
+  local destination="$2" installed
+
+  installed="$(resolve_fiji_dependency "$(basename "$destination")" || true)"
+  if [[ -n "$installed" ]]; then
+    FIJI_DEPENDENCY_CP+="${FIJI_DEPENDENCY_CP:+:}$installed"
+    echo "Using Fiji dependency: $installed"
+    return 0
+  fi
 
   if [[ -f "$destination" ]]; then
     return 0
@@ -140,6 +159,36 @@ ensure_appose_runtime_jars() {
   ensure_jar "https://repo1.maven.org/maven2/commons-codec/commons-codec/1.19.0/commons-codec-1.19.0.jar" "$dep_dir/commons-codec-1.19.0.jar"
   ensure_jar "https://repo1.maven.org/maven2/commons-io/commons-io/2.20.0/commons-io-2.20.0.jar" "$dep_dir/commons-io-2.20.0.jar"
   ensure_jar "https://repo1.maven.org/maven2/org/apache/commons/commons-lang3/3.18.0/commons-lang3-3.18.0.jar" "$dep_dir/commons-lang3-3.18.0.jar"
+}
+
+ensure_text_runtime_jars() {
+  local dep_dir="$PROJECT_DIR/build/lib"
+  ensure_jar "https://repo.maven.apache.org/maven2/commons-io/commons-io/2.20.0/commons-io-2.20.0.jar" "$dep_dir/commons-io-2.20.0.jar"
+  ensure_jar "https://repo.maven.apache.org/maven2/com/vladsch/flexmark/flexmark-ext-gfm-strikethrough/0.64.8/flexmark-ext-gfm-strikethrough-0.64.8.jar" "$dep_dir/flexmark-ext-gfm-strikethrough-0.64.8.jar"
+  ensure_jar "https://repo.maven.apache.org/maven2/com/vladsch/flexmark/flexmark-ext-tables/0.64.8/flexmark-ext-tables-0.64.8.jar" "$dep_dir/flexmark-ext-tables-0.64.8.jar"
+  ensure_jar "https://repo.maven.apache.org/maven2/com/vladsch/flexmark/flexmark-util-ast/0.64.8/flexmark-util-ast-0.64.8.jar" "$dep_dir/flexmark-util-ast-0.64.8.jar"
+  ensure_jar "https://repo.maven.apache.org/maven2/com/vladsch/flexmark/flexmark-util-builder/0.64.8/flexmark-util-builder-0.64.8.jar" "$dep_dir/flexmark-util-builder-0.64.8.jar"
+  ensure_jar "https://repo.maven.apache.org/maven2/com/vladsch/flexmark/flexmark-util-collection/0.64.8/flexmark-util-collection-0.64.8.jar" "$dep_dir/flexmark-util-collection-0.64.8.jar"
+  ensure_jar "https://repo.maven.apache.org/maven2/com/vladsch/flexmark/flexmark-util-data/0.64.8/flexmark-util-data-0.64.8.jar" "$dep_dir/flexmark-util-data-0.64.8.jar"
+  ensure_jar "https://repo.maven.apache.org/maven2/com/vladsch/flexmark/flexmark-util-dependency/0.64.8/flexmark-util-dependency-0.64.8.jar" "$dep_dir/flexmark-util-dependency-0.64.8.jar"
+  ensure_jar "https://repo.maven.apache.org/maven2/com/vladsch/flexmark/flexmark-util-format/0.64.8/flexmark-util-format-0.64.8.jar" "$dep_dir/flexmark-util-format-0.64.8.jar"
+  ensure_jar "https://repo.maven.apache.org/maven2/com/vladsch/flexmark/flexmark-util-html/0.64.8/flexmark-util-html-0.64.8.jar" "$dep_dir/flexmark-util-html-0.64.8.jar"
+  ensure_jar "https://repo.maven.apache.org/maven2/com/vladsch/flexmark/flexmark-util-misc/0.64.8/flexmark-util-misc-0.64.8.jar" "$dep_dir/flexmark-util-misc-0.64.8.jar"
+  ensure_jar "https://repo.maven.apache.org/maven2/com/vladsch/flexmark/flexmark-util-options/0.64.8/flexmark-util-options-0.64.8.jar" "$dep_dir/flexmark-util-options-0.64.8.jar"
+  ensure_jar "https://repo.maven.apache.org/maven2/com/vladsch/flexmark/flexmark-util-sequence/0.64.8/flexmark-util-sequence-0.64.8.jar" "$dep_dir/flexmark-util-sequence-0.64.8.jar"
+  ensure_jar "https://repo.maven.apache.org/maven2/com/vladsch/flexmark/flexmark-util-visitor/0.64.8/flexmark-util-visitor-0.64.8.jar" "$dep_dir/flexmark-util-visitor-0.64.8.jar"
+  ensure_jar "https://repo.maven.apache.org/maven2/com/vladsch/flexmark/flexmark-util/0.64.8/flexmark-util-0.64.8.jar" "$dep_dir/flexmark-util-0.64.8.jar"
+  ensure_jar "https://repo.maven.apache.org/maven2/com/vladsch/flexmark/flexmark/0.64.8/flexmark-0.64.8.jar" "$dep_dir/flexmark-0.64.8.jar"
+  ensure_jar "https://repo.maven.apache.org/maven2/commons-logging/commons-logging/1.0.4/commons-logging-1.0.4.jar" "$dep_dir/commons-logging-1.0.4.jar"
+  ensure_jar "https://repo.maven.apache.org/maven2/org/apache/xmlgraphics/batik-awt-util/1.19/batik-awt-util-1.19.jar" "$dep_dir/batik-awt-util-1.19.jar"
+  ensure_jar "https://repo.maven.apache.org/maven2/org/apache/xmlgraphics/batik-constants/1.19/batik-constants-1.19.jar" "$dep_dir/batik-constants-1.19.jar"
+  ensure_jar "https://repo.maven.apache.org/maven2/org/apache/xmlgraphics/batik-i18n/1.19/batik-i18n-1.19.jar" "$dep_dir/batik-i18n-1.19.jar"
+  ensure_jar "https://repo.maven.apache.org/maven2/org/apache/xmlgraphics/batik-shared-resources/1.19/batik-shared-resources-1.19.jar" "$dep_dir/batik-shared-resources-1.19.jar"
+  ensure_jar "https://repo.maven.apache.org/maven2/org/apache/xmlgraphics/batik-svggen/1.19/batik-svggen-1.19.jar" "$dep_dir/batik-svggen-1.19.jar"
+  ensure_jar "https://repo.maven.apache.org/maven2/org/apache/xmlgraphics/batik-util/1.19/batik-util-1.19.jar" "$dep_dir/batik-util-1.19.jar"
+  ensure_jar "https://repo.maven.apache.org/maven2/org/apache/xmlgraphics/xmlgraphics-commons/2.11/xmlgraphics-commons-2.11.jar" "$dep_dir/xmlgraphics-commons-2.11.jar"
+  ensure_jar "https://repo.maven.apache.org/maven2/org/jetbrains/annotations/24.0.1/annotations-24.0.1.jar" "$dep_dir/annotations-24.0.1.jar"
+  ensure_jar "https://repo.maven.apache.org/maven2/org/xhtmlrenderer/flying-saucer-core/9.1.22/flying-saucer-core-9.1.22.jar" "$dep_dir/flying-saucer-core-9.1.22.jar"
 }
 
 is_appose_runtime_jar() {
@@ -197,12 +246,23 @@ if [[ -n "$FIJI_RSYNTAX_JAR" ]]; then
   echo "Using Fiji RSyntaxTextArea: $FIJI_RSYNTAX_JAR"
 fi
 
-EXTRA_CP=""
+ensure_text_runtime_jars
+
+EXTRA_CP="$FIJI_DEPENDENCY_CP"
 while IFS= read -r jar_path; do
   [[ -n "$jar_path" ]] || continue
   if [[ "$(basename "$jar_path")" == ij-*.jar ]]; then
     continue
   fi
+  installed="$(resolve_fiji_dependency "$(basename "$jar_path")" || true)"
+  if [[ -n "$installed" ]]; then
+    EXTRA_CP+="${EXTRA_CP:+:}$installed"
+    continue
+  fi
+  # Ignore superseded rendering jars left in the local build cache.
+  case "$(basename "$jar_path")" in
+    batik-*-1.18.jar|xmlgraphics-commons-2.10.jar|commons-logging-1.2.jar) continue ;;
+  esac
   if [[ -n "$FIJI_APPOSE_JAR" ]] && is_appose_runtime_jar "$(basename "$jar_path")"; then
     continue
   fi
@@ -232,7 +292,7 @@ find "$PROJECT_DIR/target/classes" -mindepth 1 -delete
 
 # Use null-delimited source discovery so paths with spaces are safe.
 find "$PROJECT_DIR/src/main/java" -name "*.java" -type f -print0 \
-  | xargs -0 javac -encoding UTF-8 -source 1.8 -target 1.8 -cp "$COMPILE_CP" -d "$PROJECT_DIR/target/classes"
+  | xargs -0 javac -encoding UTF-8 --release 11 -cp "$COMPILE_CP" -d "$PROJECT_DIR/target/classes"
 
 if [[ -d "$PROJECT_DIR/src/main/resources" ]]; then
   cp -R "$PROJECT_DIR/src/main/resources"/* "$PROJECT_DIR/target/classes"/ 2>/dev/null || true
@@ -260,7 +320,7 @@ if [[ -d "$SINE_WAVE_PROVIDER_SRC_DIR" ]] \
   mkdir -p "$SINE_WAVE_PROVIDER_CLASSES_DIR"
 
   find "$SINE_WAVE_PROVIDER_SRC_DIR" -name "*.java" -type f -print0 \
-    | xargs -0 javac -encoding UTF-8 -source 1.8 -target 1.8 -cp "$COMPILE_CP:$PROJECT_DIR/target/classes" -d "$SINE_WAVE_PROVIDER_CLASSES_DIR"
+    | xargs -0 javac -encoding UTF-8 --release 11 -cp "$COMPILE_CP:$PROJECT_DIR/target/classes" -d "$SINE_WAVE_PROVIDER_CLASSES_DIR"
 
   if [[ -d "$SINE_WAVE_PROVIDER_RES_DIR" ]]; then
     cp -R "$SINE_WAVE_PROVIDER_RES_DIR"/* "$SINE_WAVE_PROVIDER_CLASSES_DIR"/ 2>/dev/null || true
@@ -279,7 +339,7 @@ if [[ -d "$VIZARR_PROVIDER_SRC_DIR" ]] \
   mkdir -p "$VIZARR_PROVIDER_CLASSES_DIR"
 
   find "$VIZARR_PROVIDER_SRC_DIR" -name "*.java" -type f -print0 \
-    | xargs -0 javac -encoding UTF-8 -source 1.8 -target 1.8 -cp "$COMPILE_CP:$PROJECT_DIR/target/classes" -d "$VIZARR_PROVIDER_CLASSES_DIR"
+    | xargs -0 javac -encoding UTF-8 --release 11 -cp "$COMPILE_CP:$PROJECT_DIR/target/classes" -d "$VIZARR_PROVIDER_CLASSES_DIR"
 
   if [[ -d "$VIZARR_PROVIDER_RES_DIR" ]]; then
     cp -R "$VIZARR_PROVIDER_RES_DIR"/* "$VIZARR_PROVIDER_CLASSES_DIR"/ 2>/dev/null || true
@@ -298,7 +358,7 @@ if [[ -d "$NAPARI_PROVIDER_SRC_DIR" ]] \
   mkdir -p "$NAPARI_PROVIDER_CLASSES_DIR"
 
   find "$NAPARI_PROVIDER_SRC_DIR" -name "*.java" -type f -print0 \
-    | xargs -0 javac -encoding UTF-8 -source 1.8 -target 1.8 -cp "$COMPILE_CP:$PROJECT_DIR/target/classes" -d "$NAPARI_PROVIDER_CLASSES_DIR"
+    | xargs -0 javac -encoding UTF-8 --release 11 -cp "$COMPILE_CP:$PROJECT_DIR/target/classes" -d "$NAPARI_PROVIDER_CLASSES_DIR"
 
   if [[ -d "$NAPARI_PROVIDER_RES_DIR" ]]; then
     cp -R "$NAPARI_PROVIDER_RES_DIR"/* "$NAPARI_PROVIDER_CLASSES_DIR"/ 2>/dev/null || true
@@ -329,7 +389,7 @@ if [[ -d "$BVB_PROVIDER_SRC_DIR" ]] \
 
   bvb_compile_cp="$COMPILE_CP:$PROJECT_DIR/target/classes:$bvb_fiji_dir/jars/*:$bvb_fiji_dir/plugins/*"
   find "$BVB_PROVIDER_SRC_DIR" -name "*.java" -type f -print0 \
-    | xargs -0 javac -encoding UTF-8 -source 1.8 -target 1.8 -cp "$bvb_compile_cp" -d "$BVB_PROVIDER_CLASSES_DIR"
+    | xargs -0 javac -encoding UTF-8 --release 11 -cp "$bvb_compile_cp" -d "$BVB_PROVIDER_CLASSES_DIR"
 
   if [[ -d "$BVB_PROVIDER_RES_DIR" ]]; then
     cp -R "$BVB_PROVIDER_RES_DIR"/* "$BVB_PROVIDER_CLASSES_DIR"/ 2>/dev/null || true
@@ -348,7 +408,7 @@ if [[ -d "$THREEDSCRIPT_PROVIDER_SRC_DIR" ]] \
   mkdir -p "$THREEDSCRIPT_PROVIDER_CLASSES_DIR"
 
   find "$THREEDSCRIPT_PROVIDER_SRC_DIR" -name "*.java" -type f -print0 \
-    | xargs -0 javac -encoding UTF-8 -source 1.8 -target 1.8 -cp "$COMPILE_CP:$PROJECT_DIR/target/classes" -d "$THREEDSCRIPT_PROVIDER_CLASSES_DIR"
+    | xargs -0 javac -encoding UTF-8 --release 11 -cp "$COMPILE_CP:$PROJECT_DIR/target/classes" -d "$THREEDSCRIPT_PROVIDER_CLASSES_DIR"
 
   if [[ -d "$THREEDSCRIPT_PROVIDER_RES_DIR" ]]; then
     cp -R "$THREEDSCRIPT_PROVIDER_RES_DIR"/* "$THREEDSCRIPT_PROVIDER_CLASSES_DIR"/ 2>/dev/null || true
@@ -364,6 +424,21 @@ fi
 while IFS= read -r dep_jar; do
   [[ -n "$dep_jar" ]] || continue
   dep_name="$(basename "$dep_jar")"
+  installed="$(resolve_fiji_dependency "$dep_name" || true)"
+  if [[ -n "$installed" ]]; then
+    # Only remove exact copies of dependencies managed by this build script.
+    # Keep backups in the workspace, outside Fiji's plugin classpath.
+    if [[ -f "$IMAGEJ_PLUGINS_DIR/$dep_name" ]]; then
+      backup_dir="$PROJECT_DIR/target/redundant-plugin-dependencies"
+      mkdir -p "$backup_dir"
+      mv -f "$IMAGEJ_PLUGINS_DIR/$dep_name" "$backup_dir/$dep_name"
+      echo "Removed redundant plugin dependency: $dep_name (using $(basename "$installed"))"
+    fi
+    continue
+  fi
+  case "$dep_name" in
+    batik-*-1.18.jar|xmlgraphics-commons-2.10.jar|commons-logging-1.2.jar) continue ;;
+  esac
   if [[ -n "$FIJI_APPOSE_JAR" ]] && is_appose_runtime_jar "$dep_name"; then
     continue
   fi
@@ -371,4 +446,4 @@ while IFS= read -r dep_jar; do
   cp -f "$dep_jar" "$tmp_dep_target"
   mv -f "$tmp_dep_target" "$IMAGEJ_PLUGINS_DIR/$dep_name"
   echo "Deployed dependency: $IMAGEJ_PLUGINS_DIR/$dep_name"
-done < <(find "$PROJECT_DIR/build/lib" -maxdepth 1 -type f \( -name 'appose-*.jar' -o -name 'groovy-*.jar' -o -name 'ivy-*.jar' -o -name 'jna-*.jar' -o -name 'commons-compress-*.jar' -o -name 'commons-codec-*.jar' -o -name 'commons-io-*.jar' -o -name 'commons-lang3-*.jar' \) 2>/dev/null | sort)
+done < <(find "$PROJECT_DIR/build/lib" -maxdepth 1 -type f \( -name 'flexmark*.jar' -o -name 'batik-*.jar' -o -name 'flying-saucer-*.jar' -o -name 'xmlgraphics-*.jar' -o -name 'commons-logging-*.jar' -o -name 'annotations-*.jar' -o -name 'appose-*.jar' -o -name 'groovy-*.jar' -o -name 'ivy-*.jar' -o -name 'jna-*.jar' -o -name 'commons-compress-*.jar' -o -name 'commons-codec-*.jar' -o -name 'commons-io-*.jar' -o -name 'commons-lang3-*.jar' \) 2>/dev/null | sort)

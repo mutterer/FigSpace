@@ -36,7 +36,7 @@ outputDirectory = getDirectory("temp");
 outputDirectory = outputDirectory + "Fig_Space_" + d2s(getTime(), 0) + "/";
 File.makeDirectory(outputDirectory);
 
-className = "org.mutterer.imagej1.Fig_Space_";
+className = "org.figspace.Fig_Space_";
 panelCount = ceil(planeCount / sliceStep);
 panelIds = newArray(panelCount);
 filepaths = newArray(panelCount);
@@ -67,7 +67,7 @@ for (index = 0; index < panelCount; index++) {
     i = 1 + index * sliceStep;
     x = (index % columns) * (panelWidth + gap);
     y = floor(index / columns) * (panelHeight + gap);
-    panelId = call(className + ".createPanel", d2s(x, 6), d2s(y, 6),
+    panelId = call(className + ".addPanel", d2s(x, 6), d2s(y, 6),
         d2s(panelWidth, 6), d2s(panelHeight, 6));
     panelIds[index] = panelId;
     result = call(className + ".assignImage", panelId, filepaths[index]);

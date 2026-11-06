@@ -1,6 +1,12 @@
+# Build outputs
+build/
+dist/
+target/
 
+# IDE/editor
+.vscode/
+.idea/
+*.iml
+
+# OS
 .DS_Store
-src/.DS_Store
-src/main/.DS_Store
-src/.DS_Store
-src/main/.DS_Store

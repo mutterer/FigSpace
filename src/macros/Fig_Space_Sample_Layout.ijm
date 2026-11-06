@@ -1,13 +1,13 @@
 // Fig_Space sample layout (dimensions are in millimetres).
 
-className = "org.mutterer.imagej1.Fig_Space_";
+className = "org.figspace.Fig_Space_";
 imageDirectory = "/Users/jmutterer/Downloads/figurej_demo_images/";
 
-panelA = call(className + ".createPanel", "0", "0", "60", "40");
-panelB = call(className + ".createPanel", "62", "0", "38", "40");
-panelC = call(className + ".createPanel", "0", "42", "32", "30");
-panelD = call(className + ".createPanel", "34", "42", "32", "30");
-panelE = call(className + ".createPanel", "68", "42", "32", "30");
+panelA = call(className + ".addPanel", "0", "0", "60", "40");
+panelB = call(className + ".addPanel", "62", "0", "38", "40");
+panelC = call(className + ".addPanel", "0", "42", "32", "30");
+panelD = call(className + ".addPanel", "34", "42", "32", "30");
+panelE = call(className + ".addPanel", "68", "42", "32", "30");
 
 panels = newArray(panelA, panelB, panelC, panelD, panelE);
 labels = newArray("A", "B", "C", "D", "E");
