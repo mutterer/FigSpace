@@ -62,7 +62,6 @@ public class OmeroContentProvider implements FigureContentProvider {
     private static final String KEY_SERVER = "server";
     private static final String KEY_PORT = "port";
     private static final String KEY_USERNAME = "username";
-    private static final String KEY_GROUP = "group";
     private static final String KEY_IMAGE_ID = "imageId";
     private static final String KEY_MODE = "mode";
     private static final String KEY_MAX_SIZE = "maxSizePx";
@@ -75,6 +74,11 @@ public class OmeroContentProvider implements FigureContentProvider {
 
     private static final int DEFAULT_PORT = 4064;
     private static final int DEFAULT_MAX_THUMBNAIL = 2048;
+
+    // Prototyping defaults (EPFL OMERO server).
+    private static final String DEFAULT_SERVER = "omero-server.epfl.ch";
+    private static final String DEFAULT_USERNAME = "guiet";
+    private static final String DEFAULT_IMAGE_ID = "199153";
 
     /**
      * OMERO passwords are never stored in the panel properties (which are
@@ -93,11 +97,11 @@ public class OmeroContentProvider implements FigureContentProvider {
     @Override
     public List<ProviderProperty> getCustomProperties() {
         return Arrays.asList(
-                new ProviderProperty(KEY_SERVER, "OMERO server", ProviderProperty.Type.TEXT, ""),
+                new ProviderProperty(KEY_SERVER, "OMERO server", ProviderProperty.Type.TEXT,
+                        DEFAULT_SERVER),
                 new ProviderProperty(KEY_PORT, "Port", ProviderProperty.Type.TEXT, Integer.toString(DEFAULT_PORT)),
-                new ProviderProperty(KEY_USERNAME, "User name", ProviderProperty.Type.TEXT, ""),
-                new ProviderProperty(KEY_GROUP, "Group ID (optional)", ProviderProperty.Type.TEXT, ""),
-                new ProviderProperty(KEY_IMAGE_ID, "Image ID", ProviderProperty.Type.TEXT, ""),
+                new ProviderProperty(KEY_USERNAME, "User name", ProviderProperty.Type.TEXT, DEFAULT_USERNAME),
+                new ProviderProperty(KEY_IMAGE_ID, "Image ID", ProviderProperty.Type.TEXT, DEFAULT_IMAGE_ID),
                 new ProviderProperty(KEY_MODE, "Mode", ProviderProperty.Type.SELECT, MODE_THUMBNAIL,
                         Arrays.asList(MODE_THUMBNAIL, MODE_RAW)),
                 new ProviderProperty(KEY_MAX_SIZE, "Thumbnail max side (px)", ProviderProperty.Type.TEXT,
@@ -119,7 +123,6 @@ public class OmeroContentProvider implements FigureContentProvider {
         String server = trim(props.get(KEY_SERVER));
         int port = parseInt(props.get(KEY_PORT), DEFAULT_PORT);
         String username = trim(props.get(KEY_USERNAME));
-        String group = trim(props.get(KEY_GROUP));
         String imageIdText = trim(props.get(KEY_IMAGE_ID));
         boolean useThumbnail = !MODE_RAW.equals(trim(props.get(KEY_MODE)));
 
@@ -148,16 +151,25 @@ public class OmeroContentProvider implements FigureContentProvider {
 
         Gateway gateway = new Gateway(new SimpleLogger());
         try {
-            LoginCredentials credentials = new LoginCredentials(username, password, server, port);
+            // Passing the connection details as command-line style arguments
+            // makes the gateway build its Ice client from them, which sets the
+            // omero.host/omero.port client properties. Without them the
+            // gateway connects but cannot resolve its own server host later,
+            // and every facility call fails with "Not logged in.".
+            LoginCredentials credentials = new LoginCredentials(new String[] {
+                    "--omero.host=" + server,
+                    "--omero.port=" + port,
+                    "--omero.user=" + username,
+                    "--omero.password=" + password });
+            credentials.getUser().setUsername(username);
+            credentials.getUser().setPassword(password);
+            credentials.getServer().setHost(server);
+            credentials.getServer().setPort(port);
             credentials.setApplicationName("FigSpace");
-            long groupId = parseLong(group, -1L);
-            if (groupId >= 0) {
-                credentials.setGroupID(groupId);
-            }
 
             ExperimenterData user = gateway.connect(credentials);
             cachePassword(server, port, username, password);
-            SecurityContext context = new SecurityContext(groupId >= 0 ? groupId : user.getGroupId());
+            SecurityContext context = new SecurityContext(user.getGroupId());
 
             BrowseFacility browse = gateway.getFacility(BrowseFacility.class);
             ImageData image = browse.getImage(context, imageId);

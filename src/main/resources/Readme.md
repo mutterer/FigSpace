@@ -320,12 +320,10 @@ built by `scripts/build_and_deploy.sh`.
 ### Item Properties
 | Property | Meaning |
 | --- | --- |
-| OMERO server | Host name, e.g. `omero.example.org` |
-| Port | OMERO port, default `4064` |
-| User name | OMERO user name. |
-| Password | **Never stored** with the panel or inside the figure file. It is asked through a dialog and kept in memory for the current Fiji session only. |
-| Group ID (optional) | OMERO group ID; empty uses the user's default group. |
-| Image ID | Numeric OMERO image ID. |
+| OMERO server | Host name, default `omero-server.epfl.ch` (prototyping default). |
+| Port | OMERO port, default `4064`. |
+| User name | OMERO user name, default `guiet` (prototyping default). |
+| Image ID | Numeric OMERO image ID, default `199153` (prototyping default). |
 | Mode | `Thumbnail (rendering settings)` renders server-side with the image's saved rendering settings (channel LUTs, display ranges) but is limited to the server's thumbnail size (usually 2048 px). `Raw plane (full resolution)` reads one full-resolution Z/T/C plane without LUTs; 16-bit/float planes are contrast stretched to their data min/max, and RGB images are composited from their first three channels. |
 | Thumbnail max side (px) | Largest thumbnail side requested from the server. |
 | Z slice / T frame / Channel | Plane selection for raw mode; empty means 0. |
