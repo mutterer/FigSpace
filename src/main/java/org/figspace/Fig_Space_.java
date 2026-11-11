@@ -2062,14 +2062,50 @@ public class Fig_Space_ implements PlugIn {
                 ServiceLoader<FigureContentProvider> loader = classLoader == null
                         ? ServiceLoader.load(FigureContentProvider.class)
                         : ServiceLoader.load(FigureContentProvider.class, classLoader);
-                for (FigureContentProvider provider : loader) {
-                    if (provider == null || provider.getTypeName() == null || provider.getTypeName().trim().isEmpty()) {
+                java.util.Iterator<ServiceLoader.Provider<FigureContentProvider>> entries =
+                        loader.stream().iterator();
+                int consecutiveFailures = 0;
+                while (consecutiveFailures < 25) {
+                    ServiceLoader.Provider<FigureContentProvider> entry;
+                    try {
+                        // The service iterator instantiates eagerly; a provider
+                        // with missing runtime dependencies (for example
+                        // BigVolumeBrowser on a machine without that update
+                        // site) throws here. The failed name is already
+                        // consumed, so the remaining providers can be resumed.
+                        if (!entries.hasNext()) {
+                            break;
+                        }
+                        entry = entries.next();
+                        consecutiveFailures = 0;
+                    } catch (Throwable ex) {
+                        consecutiveFailures++;
+                        logDiscoveryIssue("Fig_Space: skipping a content provider that could not be loaded: " + ex);
                         continue;
                     }
-                    providers.put(provider.getTypeName(), provider);
+                    try {
+                        FigureContentProvider provider = entry.get();
+                        if (provider == null || provider.getTypeName() == null
+                                || provider.getTypeName().trim().isEmpty()) {
+                            continue;
+                        }
+                        providers.put(provider.getTypeName(), provider);
+                    } catch (Throwable ex) {
+                        logDiscoveryIssue("Fig_Space: skipping content provider "
+                                + entry.type().getName() + ": " + ex);
+                    }
                 }
+            } catch (Throwable ex) {
+                logDiscoveryIssue("Fig_Space: content provider discovery failed: " + ex);
+            }
+        }
+
+        private void logDiscoveryIssue(String message) {
+            System.err.println(message);
+            try {
+                ij.IJ.log(message);
             } catch (Throwable ignored) {
-                // Keep discovery resilient; built-ins are added by fallback.
+                // Headless environments may not have an active ImageJ instance.
             }
         }
 

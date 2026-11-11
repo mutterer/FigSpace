@@ -2,6 +2,7 @@ package org.figspace;
 
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.ServiceLoader;
 
@@ -53,7 +54,9 @@ public class OmeroProviderOfflineTest {
             System.exit(1);
         }
 
-        // 2. Type name and declared properties.
+        // 2. Type name and declared properties. The password must never be a
+        //    panel property because panel properties are persisted inside the
+        //    figure file.
         String typeName = (String) providerType.getMethod("getTypeName").invoke(provider);
         System.out.println("type name: " + typeName);
         if (!"OMERO".equals(typeName)) {
@@ -66,8 +69,12 @@ public class OmeroProviderOfflineTest {
         for (ProviderProperty property : properties) {
             System.out.println("  - " + property.getKey() + " [" + property.getType() + "] default='"
                     + property.getDefaultValue() + "' options=" + property.getOptions());
+            if (property.getKey().toLowerCase(Locale.ROOT).contains("password")) {
+                System.out.println("FAIL: password must not be a persisted panel property");
+                failures++;
+            }
         }
-        if (properties.size() != 11) {
+        if (properties.size() != 10) {
             failures++;
         }
 

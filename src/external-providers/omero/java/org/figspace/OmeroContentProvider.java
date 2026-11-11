@@ -18,7 +18,9 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 import javax.swing.JComponent;
 import javax.swing.JLabel;
@@ -32,6 +34,7 @@ import omero.api.ThumbnailStorePrx;
 import omero.gateway.Gateway;
 import omero.gateway.LoginCredentials;
 import omero.gateway.SecurityContext;
+import omero.gateway.exception.DSOutOfServiceException;
 import omero.gateway.facility.BrowseFacility;
 import omero.gateway.facility.RawDataFacility;
 import omero.gateway.model.ExperimenterData;
@@ -59,7 +62,6 @@ public class OmeroContentProvider implements FigureContentProvider {
     private static final String KEY_SERVER = "server";
     private static final String KEY_PORT = "port";
     private static final String KEY_USERNAME = "username";
-    private static final String KEY_PASSWORD = "password";
     private static final String KEY_GROUP = "group";
     private static final String KEY_IMAGE_ID = "imageId";
     private static final String KEY_MODE = "mode";
@@ -74,6 +76,15 @@ public class OmeroContentProvider implements FigureContentProvider {
     private static final int DEFAULT_PORT = 4064;
     private static final int DEFAULT_MAX_THUMBNAIL = 2048;
 
+    /**
+     * OMERO passwords are never stored in the panel properties (which are
+     * persisted inside the figure file) or on disk. They are kept in this
+     * session-only in-memory cache, keyed by server, port, and user name, and
+     * are asked again through the login dialog after Fiji restarts or when the
+     * cached credentials stop working.
+     */
+    private static final ConcurrentHashMap<String, char[]> SESSION_PASSWORDS = new ConcurrentHashMap<>();
+
     @Override
     public String getTypeName() {
         return "OMERO";
@@ -85,7 +96,6 @@ public class OmeroContentProvider implements FigureContentProvider {
                 new ProviderProperty(KEY_SERVER, "OMERO server", ProviderProperty.Type.TEXT, ""),
                 new ProviderProperty(KEY_PORT, "Port", ProviderProperty.Type.TEXT, Integer.toString(DEFAULT_PORT)),
                 new ProviderProperty(KEY_USERNAME, "User name", ProviderProperty.Type.TEXT, ""),
-                new ProviderProperty(KEY_PASSWORD, "Password (plain text)", ProviderProperty.Type.TEXT, ""),
                 new ProviderProperty(KEY_GROUP, "Group ID (optional)", ProviderProperty.Type.TEXT, ""),
                 new ProviderProperty(KEY_IMAGE_ID, "Image ID", ProviderProperty.Type.TEXT, ""),
                 new ProviderProperty(KEY_MODE, "Mode", ProviderProperty.Type.SELECT, MODE_THUMBNAIL,
@@ -109,12 +119,14 @@ public class OmeroContentProvider implements FigureContentProvider {
         String server = trim(props.get(KEY_SERVER));
         int port = parseInt(props.get(KEY_PORT), DEFAULT_PORT);
         String username = trim(props.get(KEY_USERNAME));
-        String password = props.get(KEY_PASSWORD) == null ? "" : props.get(KEY_PASSWORD);
         String group = trim(props.get(KEY_GROUP));
         String imageIdText = trim(props.get(KEY_IMAGE_ID));
         boolean useThumbnail = !MODE_RAW.equals(trim(props.get(KEY_MODE)));
 
-        if (isBlank(server) || isBlank(username) || isBlank(imageIdText)) {
+        String password = cachedPassword(server, port, username);
+        boolean passwordFromCache = password != null;
+
+        if (password == null || isBlank(server) || isBlank(username) || isBlank(imageIdText)) {
             String[] answers = promptForConnection(server, port, username, imageIdText);
             if (answers == null) {
                 log("OMERO provider: render canceled, connection details are incomplete.");
@@ -125,6 +137,7 @@ public class OmeroContentProvider implements FigureContentProvider {
             username = answers[2];
             password = answers[3];
             imageIdText = answers[4];
+            passwordFromCache = false;
         }
 
         long imageId = parseLong(imageIdText, -1L);
@@ -143,6 +156,7 @@ public class OmeroContentProvider implements FigureContentProvider {
             }
 
             ExperimenterData user = gateway.connect(credentials);
+            cachePassword(server, port, username, password);
             SecurityContext context = new SecurityContext(groupId >= 0 ? groupId : user.getGroupId());
 
             BrowseFacility browse = gateway.getFacility(BrowseFacility.class);
@@ -175,6 +189,14 @@ public class OmeroContentProvider implements FigureContentProvider {
             BufferedImage scaled = scaleToFill(rendered, targetWidthPx, targetHeightPx);
             String datasource = "datasource:omero://" + server + ":" + port + "/image=" + imageId;
             return new Object[] { scaled, datasource };
+        } catch (DSOutOfServiceException ex) {
+            // Connection or session problems: drop a cached password so the
+            // next render asks again instead of failing forever.
+            if (passwordFromCache) {
+                forgetPassword(server, port, username);
+            }
+            log("OMERO provider: connection failed: " + ex.getMessage());
+            return new Object[] { null };
         } catch (Throwable ex) {
             log("OMERO provider: render failed: " + ex.getMessage());
             ex.printStackTrace();
@@ -328,7 +350,7 @@ public class OmeroContentProvider implements FigureContentProvider {
         addField(panel, constraints, 0, "OMERO server", serverField);
         addField(panel, constraints, 1, "Port", portField);
         addField(panel, constraints, 2, "User name", userField);
-        addField(panel, constraints, 3, "Password", passwordField);
+        addField(panel, constraints, 3, "Password (session only)", passwordField);
         addField(panel, constraints, 4, "Image ID", imageField);
 
         final boolean[] confirmed = new boolean[1];
@@ -410,6 +432,26 @@ public class OmeroContentProvider implements FigureContentProvider {
             return Math.max(1, (int) Math.round(((Number) value).doubleValue()));
         }
         return fallback;
+    }
+
+    private String cachedPassword(String server, int port, String username) {
+        char[] cached = SESSION_PASSWORDS.get(cacheKey(server, port, username));
+        return cached == null ? null : new String(cached);
+    }
+
+    private void cachePassword(String server, int port, String username, String password) {
+        if (isBlank(password) || isBlank(server) || isBlank(username)) {
+            return;
+        }
+        SESSION_PASSWORDS.put(cacheKey(server, port, username), password.toCharArray());
+    }
+
+    private void forgetPassword(String server, int port, String username) {
+        SESSION_PASSWORDS.remove(cacheKey(server, port, username));
+    }
+
+    private String cacheKey(String server, int port, String username) {
+        return trim(server).toLowerCase(Locale.ROOT) + ":" + port + ":" + trim(username);
     }
 
     private void log(String message) {

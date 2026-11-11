@@ -322,16 +322,21 @@ built by `scripts/build_and_deploy.sh`.
 | --- | --- |
 | OMERO server | Host name, e.g. `omero.example.org` |
 | Port | OMERO port, default `4064` |
-| User name / Password | OMERO credentials. POC limitation: the password is stored in plain text inside the figure file. |
+| User name | OMERO user name. |
+| Password | **Never stored** with the panel or inside the figure file. It is asked through a dialog and kept in memory for the current Fiji session only. |
 | Group ID (optional) | OMERO group ID; empty uses the user's default group. |
 | Image ID | Numeric OMERO image ID. |
 | Mode | `Thumbnail (rendering settings)` renders server-side with the image's saved rendering settings (channel LUTs, display ranges) but is limited to the server's thumbnail size (usually 2048 px). `Raw plane (full resolution)` reads one full-resolution Z/T/C plane without LUTs; 16-bit/float planes are contrast stretched to their data min/max, and RGB images are composited from their first three channels. |
 | Thumbnail max side (px) | Largest thumbnail side requested from the server. |
 | Z slice / T frame / Channel | Plane selection for raw mode; empty means 0. |
 
-If server, user name, or image ID is missing when the panel is rendered, a
-small connection dialog asks for the missing values; entries are used for that
-render only and are not persisted.
+When the panel is rendered and the password is not yet known for this Fiji
+session (or server, user name, or image ID is missing), a small connection
+dialog asks for the missing values. The password is kept in memory for the
+session only — never written to the figure file or to disk — and is asked
+again after restarting Fiji or when the server rejects it. A wrong or
+unchanged password can be re-entered by restarting Fiji or by changing the
+user name field.
 
 The rendered view is stretched to fill the panel rectangle, like the Active
 Image provider. The panel datasource is recorded as
