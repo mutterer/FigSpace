@@ -268,6 +268,7 @@ You can add your own panel content source by implementing a `FigureContentProvid
 - Example project locations in this repository:
   - `src/main/resources/META-INF/services/org.figspace.FigureContentProvider`
   - `src/external-providers/napari/resources/META-INF/services/org.figspace.FigureContentProvider`
+  - `src/external-providers/omero/resources/META-INF/services/org.figspace.FigureContentProvider`
   - `src/external-providers/sine-wave/resources/META-INF/services/org.figspace.FigureContentProvider`
   - `src/external-providers/vizarr/resources/META-INF/services/org.figspace.FigureContentProvider`
 
@@ -276,6 +277,9 @@ The external provider examples are organized as independent source trees:
 ```text
 src/external-providers/
 ├── napari/
+│   ├── java/
+│   └── resources/
+├── omero/
 │   ├── java/
 │   └── resources/
 ├── sine-wave/
@@ -300,3 +304,53 @@ src/external-providers/
 - Return deterministic output for identical inputs.
 - Validate inputs and fail gracefully (avoid throwing uncaught exceptions into UI flow).
 - Preserve backward compatibility for serialized custom property keys where possible.
+
+## OMERO provider (proof of concept)
+
+The `OMERO` panel type loads panel content directly from an OMERO server at
+render time. It is a separate provider jar (`Fig_Space_OmeroProvider.jar`)
+built by `scripts/build_and_deploy.sh`.
+
+### Requirements
+- The **OMERO.imagej** plugin must be installed in Fiji (a jar named
+  `omero_ij-*-all.jar` in `Fiji/plugins`). It bundles the OMERO Java gateway
+  used by this provider. The build locates it automatically; override with
+  `OMERO_IJ_JAR=/path/to/omero_ij-5.8.6-all.jar` if it lives elsewhere.
+
+### Item Properties
+| Property | Meaning |
+| --- | --- |
+| OMERO server | Host name, e.g. `omero.example.org` |
+| Port | OMERO port, default `4064` |
+| User name / Password | OMERO credentials. POC limitation: the password is stored in plain text inside the figure file. |
+| Group ID (optional) | OMERO group ID; empty uses the user's default group. |
+| Image ID | Numeric OMERO image ID. |
+| Mode | `Thumbnail (rendering settings)` renders server-side with the image's saved rendering settings (channel LUTs, display ranges) but is limited to the server's thumbnail size (usually 2048 px). `Raw plane (full resolution)` reads one full-resolution Z/T/C plane without LUTs; 16-bit/float planes are contrast stretched to their data min/max, and RGB images are composited from their first three channels. |
+| Thumbnail max side (px) | Largest thumbnail side requested from the server. |
+| Z slice / T frame / Channel | Plane selection for raw mode; empty means 0. |
+
+If server, user name, or image ID is missing when the panel is rendered, a
+small connection dialog asks for the missing values; entries are used for that
+render only and are not persisted.
+
+The rendered view is stretched to fill the panel rectangle, like the Active
+Image provider. The panel datasource is recorded as
+`omero://<host>:<port>/image=<id>`.
+
+### OMERO.imagej vs ImageJ-OMERO
+Two official ImageJ/OMERO integrations exist:
+
+- **OMERO.imagej** (`omero_ij`, used by this POC): ImageJ1-based, maintained by
+  the OMERO team, no update site. It bundles the OMERO Java gateway, so a
+  provider only needs the single `omero_ij-*-all.jar` dependency, and its
+  gateway API (`omero.gateway.*`) is a small synchronous client API.
+- **ImageJ-OMERO** (`net.imagej:imagej-omero`): ImageJ2-based, maintained by the
+  ImageJ team, distributed through the `OMERO-5.x` update sites. It downloads
+  complete 5-D images as ImgLib2 `Dataset`s with pixels loaded on demand and
+  supports ROI/table transfer. It is the better long-term foundation (lazy
+  access to large 5-D data, update-site distribution) but requires installing
+  the OMERO update site plus its Ice/OMERO dependencies in Fiji.
+
+If the POC proves useful, migrating the provider to ImageJ-OMERO (or using the
+OMERO.gateway thumbnail service through the update site) is the suggested
+follow-up.
