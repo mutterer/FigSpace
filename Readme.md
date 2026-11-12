@@ -311,6 +311,28 @@ The `OMERO` panel type loads panel content directly from an OMERO server at
 render time. It is a separate provider jar (`Fig_Space_OmeroProvider.jar`)
 built by `scripts/build_and_deploy.sh`.
 
+### What works
+- **Load**: renders the OMERO image into the panel at the panel's resolution,
+  honoring the image's saved rendering settings (channel colors and display
+  windows read from the server rendering engine).
+- **Double-click / Render opens the source in Fiji**: an interactive render
+  downloads the selected Z/T plane stack (all channels) as a composite Fiji
+  image with the stored LUTs and display windows, overlays a rotatable
+  viewfinder rectangle, and lets the user adjust min/max and LUTs with the
+  normal ImageJ tools (B&C, Channels dialog). **Double-clicking inside the
+  viewfinder confirms** the crop and captures the adjusted display state into
+  the panel.
+- **Split channels** (panel right-click): creates one panel per active
+  channel, re-rendered from OMERO with that channel's LUT and display window.
+- **Copy/paste display settings and LUTs** (panel right-click): OMERO panels
+  report their channel count, LUT tables, and per-channel display windows, so
+  these can be copied from an OMERO panel — or from a FigureJ panel — and
+  pasted onto other panels with a matching channel count. Headless re-renders
+  apply the pasted state to fresh raw-plane reads.
+- **Crop persistence**: after a viewfinder render, the source rectangle is
+  stored with the panel; re-renders (paste settings, split, duplicate) crop
+  the fresh OMERO data to the same rectangle.
+
 ### Requirements
 - The **OMERO.imagej** plugin must be installed in Fiji (a jar named
   `omero_ij-*-all.jar` in `Fiji/plugins`). It bundles the OMERO Java gateway
@@ -324,9 +346,9 @@ built by `scripts/build_and_deploy.sh`.
 | Port | OMERO port, default `4064`. |
 | User name | OMERO user name, default `guiet` (prototyping default). |
 | Image ID | Numeric OMERO image ID, default `199153` (prototyping default). |
-| Mode | `Thumbnail (rendering settings)` renders server-side with the image's saved rendering settings (channel LUTs, display ranges) but is limited to the server's thumbnail size (usually 2048 px). `Raw plane (full resolution)` reads one full-resolution Z/T/C plane without LUTs; 16-bit/float planes are contrast stretched to their data min/max, and RGB images are composited from their first three channels. |
-| Thumbnail max side (px) | Largest thumbnail side requested from the server. |
-| Z slice / T frame / Channel | Plane selection for raw mode; empty means 0. |
+| Mode | `Channels (rendering settings)` composites the active channels with their LUTs and display windows. `Single plane (grayscale)` renders one channel without LUTs. |
+| Z slice / T frame | Plane to render; empty uses the image's default plane. |
+| Channel (single plane mode) | Channel to render in single plane mode; empty means channel 1. |
 
 Server, port, user name, and image ID default to the prototyping values
 above; blank fields fall back to those defaults, and the values used by a
@@ -335,8 +357,16 @@ the password is not yet known for this Fiji session, a small connection
 dialog asks for it (the other fields are prefilled from the panel). The
 password is kept in memory for the session only — never written to the
 figure file or to disk — and is asked again after restarting Fiji or when
-the server rejects it. Re-renders such as double-click reuse the stored
-connection values and the session password without showing the dialog.
+the server rejects it.
+
+Notes and limitations:
+- The interactive viewfinder downloads one plane per channel at the chosen
+  Z/T; very large planes take a moment to download.
+- Pasted LUTs are applied by FigSpace's Base64 LUT-table convention; OMERO
+  lookup-table names configured on the server are approximated by their
+  channel colors.
+- Copying LUTs from an OMERO panel requires Channels mode (single plane mode
+  stores no LUTs).
 
 The rendered view is stretched to fill the panel rectangle, like the Active
 Image provider. The panel datasource is recorded as

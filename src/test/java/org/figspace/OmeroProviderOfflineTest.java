@@ -74,7 +74,7 @@ public class OmeroProviderOfflineTest {
                 failures++;
             }
         }
-        if (properties.size() != 9) {
+        if (properties.size() != 8) {
             failures++;
         }
 
