@@ -328,13 +328,15 @@ built by `scripts/build_and_deploy.sh`.
 | Thumbnail max side (px) | Largest thumbnail side requested from the server. |
 | Z slice / T frame / Channel | Plane selection for raw mode; empty means 0. |
 
-When the panel is rendered and the password is not yet known for this Fiji
-session (or server, user name, or image ID is missing), a small connection
-dialog asks for the missing values. The password is kept in memory for the
-session only — never written to the figure file or to disk — and is asked
-again after restarting Fiji or when the server rejects it. A wrong or
-unchanged password can be re-entered by restarting Fiji or by changing the
-user name field.
+Server, port, user name, and image ID default to the prototyping values
+above; blank fields fall back to those defaults, and the values used by a
+successful render are stored with the panel. When the panel is rendered and
+the password is not yet known for this Fiji session, a small connection
+dialog asks for it (the other fields are prefilled from the panel). The
+password is kept in memory for the session only — never written to the
+figure file or to disk — and is asked again after restarting Fiji or when
+the server rejects it. Re-renders such as double-click reuse the stored
+connection values and the session password without showing the dialog.
 
 The rendered view is stretched to fill the panel rectangle, like the Active
 Image provider. The panel datasource is recorded as

@@ -120,10 +120,10 @@ public class OmeroContentProvider implements FigureContentProvider {
         int targetHeightPx = toPositiveInt(panelProperties[6], 1);
         Map<String, String> props = extractCustomProperties(panelProperties);
 
-        String server = trim(props.get(KEY_SERVER));
+        String server = defaultIfBlank(trim(props.get(KEY_SERVER)), DEFAULT_SERVER);
         int port = parseInt(props.get(KEY_PORT), DEFAULT_PORT);
-        String username = trim(props.get(KEY_USERNAME));
-        String imageIdText = trim(props.get(KEY_IMAGE_ID));
+        String username = defaultIfBlank(trim(props.get(KEY_USERNAME)), DEFAULT_USERNAME);
+        String imageIdText = defaultIfBlank(trim(props.get(KEY_IMAGE_ID)), DEFAULT_IMAGE_ID);
         boolean useThumbnail = !MODE_RAW.equals(trim(props.get(KEY_MODE)));
 
         String password = cachedPassword(server, port, username);
@@ -200,7 +200,15 @@ public class OmeroContentProvider implements FigureContentProvider {
 
             BufferedImage scaled = scaleToFill(rendered, targetWidthPx, targetHeightPx);
             String datasource = "datasource:omero://" + server + ":" + port + "/image=" + imageId;
-            return new Object[] { scaled, datasource };
+            // Store the connection values that were actually used back into the
+            // panel properties (never the password). Re-renders such as
+            // double-click then reuse them without showing the dialog again.
+            Map<String, String> appliedSettings = new LinkedHashMap<>();
+            appliedSettings.put(KEY_SERVER, server);
+            appliedSettings.put(KEY_PORT, Integer.toString(port));
+            appliedSettings.put(KEY_USERNAME, username);
+            appliedSettings.put(KEY_IMAGE_ID, Long.toString(imageId));
+            return new Object[] { scaled, datasource, appliedSettings };
         } catch (DSOutOfServiceException ex) {
             // Connection or session problems: drop a cached password so the
             // next render asks again instead of failing forever.
@@ -477,6 +485,10 @@ public class OmeroContentProvider implements FigureContentProvider {
 
     private boolean isBlank(String value) {
         return value == null || value.trim().isEmpty();
+    }
+
+    private String defaultIfBlank(String value, String fallback) {
+        return isBlank(value) ? fallback : value;
     }
 
     private String trim(String value) {

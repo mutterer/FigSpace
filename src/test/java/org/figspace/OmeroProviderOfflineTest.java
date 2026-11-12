@@ -78,7 +78,21 @@ public class OmeroProviderOfflineTest {
             failures++;
         }
 
-        // 3. Missing credentials headless (no dialog possible) must fail gracefully.
+        // 3. Prototyping defaults must be declared so blank panels prefill.
+        Map<String, String> defaults = new LinkedHashMap<>();
+        for (ProviderProperty property : properties) {
+            defaults.put(property.getKey(), property.getDefaultValue());
+        }
+        boolean defaultsOk = "omero-server.epfl.ch".equals(defaults.get("server"))
+                && "guiet".equals(defaults.get("username"))
+                && "199153".equals(defaults.get("imageId"))
+                && "4064".equals(defaults.get("port"));
+        System.out.println("prototyping defaults present: " + defaultsOk);
+        if (!defaultsOk) {
+            failures++;
+        }
+
+        // 4. Missing credentials headless (no dialog possible) must fail gracefully.
         Object[] panel = { 0.0, 0.0, 60.0, 40.0, 300.0, 709, 472, "OMERO", null, null,
                 new LinkedHashMap<String, String>(), null, Boolean.FALSE };
         Object[] output = (Object[]) providerType.getMethod("provide", Object[].class).invoke(provider, (Object) panel);
@@ -88,7 +102,7 @@ public class OmeroProviderOfflineTest {
             failures++;
         }
 
-        // 4. Malformed image ID with otherwise complete credentials must also
+        // 5. Malformed image ID with otherwise complete credentials must also
         //    return a null image without throwing (connection attempt to an
         //    unreachable port is skipped because the ID is invalid).
         Map<String, String> custom = new LinkedHashMap<>();
