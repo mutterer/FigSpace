@@ -1182,14 +1182,14 @@ public class FigureJContentPovider implements FigureContentProvider, PlugIn {
                 }
             }
         }
-        if (savedMode == CompositeImage.COMPOSITE && encodedChannels != null && !encodedChannels.isEmpty()) {
-            imp.setActiveChannels(encodedChannels.indexOf('1') < 0 ? "11111111" : encodedChannels);
-        }
-        // Mode is deliberately restored last: LUT and channel-mask APIs update
-        // composite internals and must not be allowed to determine the final mode.
+        // Restore mode after LUTs, then apply the channel mask: switching to
+        // composite mode resets the active channels.
         if (savedMode == CompositeImage.COMPOSITE || savedMode == CompositeImage.COLOR
                 || savedMode == CompositeImage.GRAYSCALE) {
             composite.setMode(savedMode);
+        }
+        if (savedMode == CompositeImage.COMPOSITE && encodedChannels != null && !encodedChannels.isEmpty()) {
+            imp.setActiveChannels(encodedChannels.indexOf('1') < 0 ? "11111111" : encodedChannels);
         }
         composite.updateAllChannelsAndDraw();
     }
