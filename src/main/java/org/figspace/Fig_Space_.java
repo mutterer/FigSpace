@@ -107,7 +107,8 @@ import org.w3c.dom.NodeList;
 
 public class Fig_Space_ implements PlugIn {
 
-    public static final String VERSION = "0.2.5";
+    public static final String VERSION = "0.2.6";
+    private static final String ASPECT_RATIO_LOCK_PROPERTY = "figspace.aspectRatioLocked";
     private static final int FRAME_WIDTH = 1300;
     private static final int FRAME_HEIGHT = 850;
     private static final String GUIDE_ITEM_TYPE = "guide";
@@ -609,6 +610,7 @@ public class Fig_Space_ implements PlugIn {
         private final JTextField panelYField;
         private final JTextField panelWidthField;
         private final JTextField panelHeightField;
+        private final javax.swing.JToggleButton panelAspectRatioLock;
         private final JTextField panelDataSourceField;
         private final JPanel panelDataRow;
         private final JTextField panelLabelField;
@@ -791,6 +793,40 @@ public class Fig_Space_ implements PlugIn {
             this.panelYField = createEditableField("");
             this.panelWidthField = createEditableField("");
             this.panelHeightField = createEditableField("");
+            this.panelAspectRatioLock = new javax.swing.JToggleButton(new javax.swing.Icon() {
+                public int getIconWidth() { return 20; }
+                public int getIconHeight() { return 16; }
+                public void paintIcon(Component component, Graphics graphics, int x, int y) {
+                    Graphics2D g = (Graphics2D) graphics.create();
+                    g.translate(x, y);
+                    g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+                    g.setColor(component.isEnabled() ? component.getForeground() : Color.LIGHT_GRAY);
+                    g.setStroke(new BasicStroke(1.5f));
+                    boolean linked = ((javax.swing.JToggleButton) component).isSelected();
+                    g.drawRoundRect(1, 4, 8, 7, 5, 5);
+                    g.drawRoundRect(11, 4, 8, 7, 5, 5);
+                    if (linked) {
+                        g.drawLine(6, 8, 14, 8);
+                    } else {
+                        g.drawLine(8, 14, 12, 1);
+                    }
+                    g.dispose();
+                }
+            });
+            this.panelAspectRatioLock.setFocusable(false);
+            this.panelAspectRatioLock.setMargin(new java.awt.Insets(0, 3, 0, 3));
+            this.panelAspectRatioLock.setToolTipText("Link width and height (preserve aspect ratio)");
+            this.panelAspectRatioLock.getAccessibleContext().setAccessibleName("Lock aspect ratio");
+            this.panelAspectRatioLock.addActionListener(e -> {
+                boolean locked = this.panelAspectRatioLock.isSelected();
+                if (canvas.selectedFigurePanel != null) {
+                    canvas.selectedFigurePanel.customProperties.put(ASPECT_RATIO_LOCK_PROPERTY, Boolean.toString(locked));
+                }
+                this.panelAspectRatioLock.setToolTipText(locked
+                        ? "Width and height linked (click to unlink)"
+                        : "Link width and height (preserve aspect ratio)");
+                this.panelAspectRatioLock.repaint();
+            });
             this.panelDataSourceField = createReadOnlyField();
             this.panelLabelField = createEditableField("");
             this.providerPropertyEditors = new LinkedHashMap<>();
@@ -825,13 +861,11 @@ public class Fig_Space_ implements PlugIn {
 
             itemPropertiesPanel.add(createLabeledComboRow("Type", this.panelTypeCombo));
             itemPropertiesPanel.add(Box.createVerticalStrut(4));
-            itemPropertiesPanel.add(createLabeledFieldRow("X", this.panelXField));
-            itemPropertiesPanel.add(Box.createVerticalStrut(4));
-            itemPropertiesPanel.add(createLabeledFieldRow("Y", this.panelYField));
-            itemPropertiesPanel.add(Box.createVerticalStrut(4));
-            itemPropertiesPanel.add(createLabeledFieldRow("Width", this.panelWidthField));
-            itemPropertiesPanel.add(Box.createVerticalStrut(4));
-            itemPropertiesPanel.add(createLabeledFieldRow("Height", this.panelHeightField));
+            itemPropertiesPanel.add(createPairedGeometryFields("X", this.panelXField,
+                    "Y", this.panelYField, null));
+            itemPropertiesPanel.add(Box.createVerticalStrut(6));
+            itemPropertiesPanel.add(createPairedGeometryFields("Width", this.panelWidthField,
+                    "Height", this.panelHeightField, this.panelAspectRatioLock));
             itemPropertiesPanel.add(Box.createVerticalStrut(4));
             itemPropertiesPanel.add(createLabeledFieldRow("Label", this.panelLabelField));
             itemPropertiesPanel.add(Box.createVerticalStrut(4));
@@ -866,6 +900,7 @@ public class Fig_Space_ implements PlugIn {
             installDeleteKeyBinding();
             installCopyPasteKeyBinding();
             installArrowKeyBinding();
+            installSpacePanKeyListener();
             installRepaintSync();
 
             setSize(FRAME_WIDTH, FRAME_HEIGHT);
@@ -1136,6 +1171,13 @@ public class Fig_Space_ implements PlugIn {
         private void installSelectionBinding() {
             this.canvas.setSelectionListener(snapshot -> {
                 updateStatusLine(snapshot);
+                this.panelAspectRatioLock.setEnabled(snapshot != null && !snapshot.isGuideSelection);
+                boolean aspectLocked = snapshot != null && !snapshot.isGuideSelection
+                        && Boolean.parseBoolean(snapshot.customProperties.get(ASPECT_RATIO_LOCK_PROPERTY));
+                this.panelAspectRatioLock.setSelected(aspectLocked);
+                this.panelAspectRatioLock.setToolTipText(aspectLocked
+                        ? "Width and height linked (click to unlink)"
+                        : "Link width and height (preserve aspect ratio)");
                 if (snapshot == null) {
                     this.panelTypeCombo.setEnabled(true);
                     clearPanelPropertyFields();
@@ -1243,6 +1285,40 @@ public class Fig_Space_ implements PlugIn {
                     canvas.clearSourceRegionOverlay(snapshot.selectedItemId));
             sourceRegionMenu.add(clearSourceRegionItem);
             menu.add(sourceRegionMenu);
+            JMenu panelGeometryMenu = new JMenu("Panel Geometry");
+            JMenuItem copySizeItem = new JMenuItem("Copy Size");
+            copySizeItem.addActionListener(e -> canvas.copyPanelGeometry(snapshot.selectedItemId, true, true));
+            panelGeometryMenu.add(copySizeItem);
+            JMenuItem copyWidthItem = new JMenuItem("Copy Width");
+            copyWidthItem.addActionListener(e -> canvas.copyPanelGeometry(snapshot.selectedItemId, true, false));
+            panelGeometryMenu.add(copyWidthItem);
+            JMenuItem copyHeightItem = new JMenuItem("Copy Height");
+            copyHeightItem.addActionListener(e -> canvas.copyPanelGeometry(snapshot.selectedItemId, false, true));
+            panelGeometryMenu.add(copyHeightItem);
+            JMenuItem pasteGeometryItem = new JMenuItem("Paste");
+            pasteGeometryItem.setEnabled(canvas.copiedPanelWidthMm != null || canvas.copiedPanelHeightMm != null);
+            pasteGeometryItem.addActionListener(e -> canvas.pastePanelGeometryToSelection(snapshot.selectedItemId));
+            panelGeometryMenu.add(pasteGeometryItem);
+            panelGeometryMenu.addSeparator();
+            int movablePanelCount = canvas.getGeometryArrangementTargets().size();
+            JMenu alignMenu = new JMenu("Align");
+            alignMenu.setEnabled(movablePanelCount >= 2);
+            for (String edge : new String[] { "Left", "Right", "Top", "Bottom" }) {
+                JMenuItem item = new JMenuItem(edge);
+                item.addActionListener(e -> canvas.alignSelectedPanels(edge));
+                alignMenu.add(item);
+            }
+            panelGeometryMenu.add(alignMenu);
+            JMenu distributeMenu = new JMenu("Distribute");
+            distributeMenu.setEnabled(movablePanelCount >= 3);
+            JMenuItem horizontalItem = new JMenuItem("Horizontally");
+            horizontalItem.addActionListener(e -> canvas.distributeSelectedPanels(true));
+            distributeMenu.add(horizontalItem);
+            JMenuItem verticalItem = new JMenuItem("Vertically");
+            verticalItem.addActionListener(e -> canvas.distributeSelectedPanels(false));
+            distributeMenu.add(verticalItem);
+            panelGeometryMenu.add(distributeMenu);
+            menu.add(panelGeometryMenu);
             menu.addSeparator();
             JMenuItem copyLabelStyleItem = new JMenuItem("copy label style");
             copyLabelStyleItem.setEnabled(canvas.canHavePanelLabel(snapshot.selectedItemId));
@@ -1426,8 +1502,15 @@ public class Fig_Space_ implements PlugIn {
             ActionListener applyItemBounds = e -> applySelectedPanelBoundsFromFields();
             this.panelXField.addActionListener(applyItemBounds);
             this.panelYField.addActionListener(applyItemBounds);
-            this.panelWidthField.addActionListener(applyItemBounds);
-            this.panelHeightField.addActionListener(applyItemBounds);
+            for (JTextField dimensionField : new JTextField[] { this.panelWidthField, this.panelHeightField }) {
+                dimensionField.addActionListener(e -> applySelectedPanelBoundsFromFields(dimensionField));
+                dimensionField.addFocusListener(new FocusAdapter() {
+                    @Override
+                    public void focusLost(FocusEvent e) {
+                        applySelectedPanelBoundsFromFields(dimensionField);
+                    }
+                });
+            }
 
             this.panelLabelField.addActionListener(e -> applySelectedPanelLabelFromField());
             this.panelLabelField.addFocusListener(new FocusAdapter() {
@@ -1466,6 +1549,10 @@ public class Fig_Space_ implements PlugIn {
         }
 
         private void applySelectedPanelBoundsFromFields() {
+            applySelectedPanelBoundsFromFields(null);
+        }
+
+        private void applySelectedPanelBoundsFromFields(JTextField editedField) {
             FigurePanelSnapshot snapshot = this.canvas.getSelectedFigurePanelSnapshot();
             if (snapshot == null) {
                 clearPanelPropertyFields();
@@ -1485,6 +1572,16 @@ public class Fig_Space_ implements PlugIn {
             double yMm = parseDouble(this.panelYField.getText(), snapshot.yMm);
             double widthMm = parsePositiveOrDefault(this.panelWidthField.getText(), snapshot.widthMm);
             double heightMm = parsePositiveOrDefault(this.panelHeightField.getText(), snapshot.heightMm);
+
+            if (this.panelAspectRatioLock.isSelected()) {
+                if (editedField == this.panelWidthField) {
+                    widthMm = Math.max(InfiniteCanvas.MIN_PANEL_SIZE_MM, widthMm);
+                    heightMm = widthMm * snapshot.heightMm / snapshot.widthMm;
+                } else if (editedField == this.panelHeightField) {
+                    heightMm = Math.max(InfiniteCanvas.MIN_PANEL_SIZE_MM, heightMm);
+                    widthMm = heightMm * snapshot.widthMm / snapshot.heightMm;
+                }
+            }
 
             this.canvas.updateSelectedFigurePanelBounds(xMm, yMm, widthMm, heightMm);
         }
@@ -2293,6 +2390,37 @@ public class Fig_Space_ implements PlugIn {
         private boolean isTextInputFocused() {
             Component focusOwner = KeyboardFocusManager.getCurrentKeyboardFocusManager().getFocusOwner();
             return focusOwner instanceof JTextComponent;
+        }
+
+        private void installSpacePanKeyListener() {
+            KeyboardFocusManager manager = KeyboardFocusManager.getCurrentKeyboardFocusManager();
+            java.awt.KeyEventDispatcher dispatcher = event -> {
+                if (event.getKeyCode() != java.awt.event.KeyEvent.VK_SPACE) {
+                    return false;
+                }
+                if (event.getID() == java.awt.event.KeyEvent.KEY_RELEASED) {
+                    canvas.spacePanDown = false;
+                }
+                if (manager.getFocusedWindow() != this || isTextInputFocused()) {
+                    return false;
+                }
+                if (event.getID() == java.awt.event.KeyEvent.KEY_PRESSED) {
+                    canvas.spacePanDown = true;
+                }
+                return true;
+            };
+            manager.addKeyEventDispatcher(dispatcher);
+            addWindowListener(new java.awt.event.WindowAdapter() {
+                @Override
+                public void windowDeactivated(java.awt.event.WindowEvent event) {
+                    canvas.spacePanDown = false;
+                }
+
+                @Override
+                public void windowClosed(java.awt.event.WindowEvent event) {
+                    manager.removeKeyEventDispatcher(dispatcher);
+                }
+            });
         }
 
         private void installArrowKeyBinding() {
@@ -3648,6 +3776,38 @@ public class Fig_Space_ implements PlugIn {
                 return field;
             }
 
+            private JPanel createPairedGeometryFields(String leftLabel, JTextField leftField,
+                    String rightLabel, JTextField rightField, JComponent middleControl) {
+                JPanel row = new JPanel(new java.awt.GridBagLayout());
+                row.setOpaque(false);
+                java.awt.GridBagConstraints constraints = new java.awt.GridBagConstraints();
+                constraints.weightx = 1.0;
+                constraints.fill = java.awt.GridBagConstraints.HORIZONTAL;
+                constraints.anchor = java.awt.GridBagConstraints.WEST;
+                constraints.gridx = 0;
+                constraints.gridy = 0;
+                constraints.insets = new java.awt.Insets(0, 0, 2, 0);
+                JLabel left = new JLabel(leftLabel);
+                left.setLabelFor(leftField);
+                row.add(left, constraints);
+                constraints.gridx = 2;
+                JLabel right = new JLabel(rightLabel);
+                right.setLabelFor(rightField);
+                row.add(right, constraints);
+                constraints.gridy = 1;
+                constraints.insets = new java.awt.Insets(0, 0, 0, 0);
+                row.add(rightField, constraints);
+                constraints.gridx = 0;
+                row.add(leftField, constraints);
+                constraints.gridx = 1;
+                constraints.weightx = 0.0;
+                constraints.fill = java.awt.GridBagConstraints.NONE;
+                constraints.insets = new java.awt.Insets(0, 4, 0, 4);
+                row.add(middleControl == null ? Box.createHorizontalStrut(0) : middleControl, constraints);
+                row.setMaximumSize(new Dimension(Integer.MAX_VALUE, row.getPreferredSize().height));
+                return row;
+            }
+
             private JPanel createLabeledFieldRow(String labelText, JTextField field) {
                 JPanel row = new JPanel(new GridLayout(1, 2, 6, 0));
                 row.setOpaque(false);
@@ -4047,7 +4207,10 @@ public class Fig_Space_ implements PlugIn {
 
         private static final class InfiniteCanvas extends JPanel {
 
-            private static final int WORLD_SIZE_MM = 50000;
+            private static final int MIN_CANVAS_SIZE_MM = 1000;
+            private boolean spacePanDown;
+            private double canvasCenterXmm;
+            private double canvasCenterYmm;
             private static final double BASE_PIXELS_PER_MM = 4.0;
             private static final double MIN_ZOOM = 0.05;
             private static final double MAX_ZOOM = 16.0;
@@ -4096,6 +4259,7 @@ public class Fig_Space_ implements PlugIn {
             private FigurePanelItem activeFigurePanel;
             private double resizeAnchorXmm;
             private double resizeAnchorYmm;
+            private double resizeAspectRatio = 1.0;
             private int activeGuideOrientation = 0;
             private int activeGuideIndex = -1;
             private SplitHandleHit activeSplitHandle;
@@ -4103,6 +4267,8 @@ public class Fig_Space_ implements PlugIn {
             private int selectedGuideIndex = -1;
             private FigurePanelState copiedFigurePanelState;
             private LabelStyle copiedPanelLabelStyle;
+            private Double copiedPanelWidthMm;
+            private Double copiedPanelHeightMm;
             private DisplaySettings copiedDisplaySettings;
             private LutSettings copiedLutSettings;
             private boolean previewMode = false;
@@ -4472,7 +4638,7 @@ public class Fig_Space_ implements PlugIn {
                         pressedPanel = null;
                         reportMousePosition(e.getPoint());
 
-                        if (figurePanels.isEmpty() && SwingUtilities.isLeftMouseButton(e)
+                        if (!spacePanDown && figurePanels.isEmpty() && SwingUtilities.isLeftMouseButton(e)
                                 && updateSitesLinkBounds.contains(e.getPoint())) {
                             ij.IJ.doCommand("Update...");
                             e.consume();
@@ -4496,7 +4662,8 @@ public class Fig_Space_ implements PlugIn {
                         }
 
                         if (SwingUtilities.isMiddleMouseButton(e)
-                                || (SwingUtilities.isLeftMouseButton(e) && e.isAltDown())) {
+                                || (SwingUtilities.isLeftMouseButton(e) && (e.isAltDown() || spacePanDown))) {
+                            requestCanvasFocusForShortcuts();
                             JViewport vp = getViewport();
                             if (vp != null) {
                                 panAnchorView = vp.getViewPosition();
@@ -4660,6 +4827,7 @@ public class Fig_Space_ implements PlugIn {
                         activeGuideIndex = -1;
                         activeSplitHandle = null;
                         interactionMode = InteractionMode.NONE;
+                        updatePreferredSize();
                         repaint();
                     }
 
@@ -4792,8 +4960,7 @@ public class Fig_Space_ implements PlugIn {
                         if (interactionMode == InteractionMode.RESIZE && activeFigurePanel != null) {
                             double snapOffsetMm = e.isShiftDown() ? labelCornerSnapThresholdMm : 0.0;
                             SnapPosition snappedCorner = snapResizeCorner(activeFigurePanel, xMm, yMm, snapOffsetMm);
-                            updateRectFromTwoPoints(activeFigurePanel, resizeAnchorXmm, resizeAnchorYmm,
-                                    snappedCorner.xMm, snappedCorner.yMm);
+                            resizePanelFromCorner(activeFigurePanel, snappedCorner.xMm, snappedCorner.yMm);
                             relayoutContainerDescendants(activeFigurePanel);
                             notifySelectionChanged();
                             repaint();
@@ -5773,9 +5940,45 @@ public class Fig_Space_ implements PlugIn {
             }
 
             private void updatePreferredSize() {
-                int pxSize = (int) Math.max(2000,
-                        Math.min(Integer.MAX_VALUE / 4, Math.round(WORLD_SIZE_MM * BASE_PIXELS_PER_MM * zoom)));
-                setPreferredSize(new Dimension(pxSize, pxSize));
+                JViewport viewport = getViewport();
+                Point oldPosition = viewport == null ? null : viewport.getViewPosition();
+                int oldOriginX = getOriginXPixel();
+                int oldOriginY = getOriginYPixel();
+                double minX = Double.POSITIVE_INFINITY;
+                double minY = Double.POSITIVE_INFINITY;
+                double maxX = Double.NEGATIVE_INFINITY;
+                double maxY = Double.NEGATIVE_INFINITY;
+                for (FigurePanelItem panel : figurePanels) {
+                    minX = Math.min(minX, panel.xMm);
+                    minY = Math.min(minY, panel.yMm);
+                    maxX = Math.max(maxX, panel.xMm + panel.widthMm);
+                    maxY = Math.max(maxY, panel.yMm + panel.heightMm);
+                }
+                boolean hasPanels = !figurePanels.isEmpty();
+                canvasCenterXmm = hasPanels ? (minX + maxX) / 2.0 : 0.0;
+                canvasCenterYmm = hasPanels ? (minY + maxY) / 2.0 : 0.0;
+                double widthMm = hasPanels ? Math.max(MIN_CANVAS_SIZE_MM, 3.0 * (maxX - minX))
+                        : MIN_CANVAS_SIZE_MM;
+                double heightMm = hasPanels ? Math.max(MIN_CANVAS_SIZE_MM, 3.0 * (maxY - minY))
+                        : MIN_CANVAS_SIZE_MM;
+                Dimension size = new Dimension(canvasSizePixels(widthMm), canvasSizePixels(heightMm));
+                if (!size.equals(getPreferredSize())
+                        || oldOriginX != (int) Math.round(size.width / 2 - canvasCenterXmm * getPixelsPerMm())
+                        || oldOriginY != (int) Math.round(size.height / 2 - canvasCenterYmm * getPixelsPerMm())) {
+                    setPreferredSize(size);
+                    revalidate();
+                    if (viewport != null) {
+                        viewport.setViewSize(size);
+                        viewport.setViewPosition(clampToViewport(new Point(
+                                oldPosition.x + getOriginXPixel() - oldOriginX,
+                                oldPosition.y + getOriginYPixel() - oldOriginY), viewport));
+                    }
+                }
+            }
+
+            private int canvasSizePixels(double sizeMm) {
+                return (int) Math.max(1, Math.min(Integer.MAX_VALUE / 4,
+                        Math.round(sizeMm * getPixelsPerMm())));
             }
 
             private JViewport getViewport() {
@@ -5783,11 +5986,11 @@ public class Fig_Space_ implements PlugIn {
             }
 
             private int getOriginXPixel() {
-                return getPreferredSize().width / 2;
+                return (int) Math.round(getPreferredSize().width / 2 - canvasCenterXmm * getPixelsPerMm());
             }
 
             private int getOriginYPixel() {
-                return getPreferredSize().height / 2;
+                return (int) Math.round(getPreferredSize().height / 2 - canvasCenterYmm * getPixelsPerMm());
             }
 
             private int mmToXPixel(double mm) {
@@ -5850,6 +6053,7 @@ public class Fig_Space_ implements PlugIn {
                 fitBoundsInViewport(viewport, minXmm, minYmm, maxXmm, maxYmm, easing, finished);
             }
 
+            @SuppressWarnings("unused")
             private void fitBoundsInViewport(JViewport viewport, double minXmm, double minYmm,
                     double maxXmm, double maxYmm) {
                 fitBoundsInViewport(viewport, minXmm, minYmm, maxXmm, maxYmm, false, () -> { });
@@ -6450,6 +6654,7 @@ public class Fig_Space_ implements PlugIn {
             }
 
             private void initializeResizeAnchor(FigurePanelItem panel, HandleType handleType) {
+                resizeAspectRatio = panel.widthMm / panel.heightMm;
                 double x1 = panel.xMm;
                 double y1 = panel.yMm;
                 double x2 = panel.xMm + panel.widthMm;
@@ -6477,6 +6682,19 @@ public class Fig_Space_ implements PlugIn {
                     resizeAnchorYmm = y1;
                     break;
                 }
+            }
+
+            private void resizePanelFromCorner(FigurePanelItem panel, double xMm, double yMm) {
+                if (Boolean.parseBoolean(panel.customProperties.get(ASPECT_RATIO_LOCK_PROPERTY))) {
+                    double dx = xMm - resizeAnchorXmm;
+                    double dy = yMm - resizeAnchorYmm;
+                    // The farther-moving axis drives the size; the opposite corner stays fixed.
+                    double height = Math.max(Math.abs(dy), Math.abs(dx) / resizeAspectRatio);
+                    height = Math.max(height, Math.max(MIN_PANEL_SIZE_MM, MIN_PANEL_SIZE_MM / resizeAspectRatio));
+                    xMm = resizeAnchorXmm + Math.copySign(height * resizeAspectRatio, dx);
+                    yMm = resizeAnchorYmm + Math.copySign(height, dy);
+                }
+                updateRectFromTwoPoints(panel, resizeAnchorXmm, resizeAnchorYmm, xMm, yMm);
             }
 
             private void updateRectFromTwoPoints(FigurePanelItem panel, double x1, double y1, double x2, double y2) {
@@ -7417,6 +7635,7 @@ public class Fig_Space_ implements PlugIn {
                 }
                 boolean changed = selectedFigurePanel.customProperties.keySet().removeIf(key ->
                         key == null || ((allowedKeys == null || !allowedKeys.contains(key))
+                                && !ASPECT_RATIO_LOCK_PROPERTY.equals(key)
                                 && !key.startsWith("_scalebar_")
                                 && !REGION_LIST.equals(key)
                                 && !REGION_POINTS.equals(key)
@@ -7433,7 +7652,11 @@ public class Fig_Space_ implements PlugIn {
                 }
 
                 boolean hadCustomProperties = !selectedFigurePanel.customProperties.isEmpty();
+                String aspectRatioLock = selectedFigurePanel.customProperties.get(ASPECT_RATIO_LOCK_PROPERTY);
                 selectedFigurePanel.customProperties.clear();
+                if (aspectRatioLock != null) {
+                    selectedFigurePanel.customProperties.put(ASPECT_RATIO_LOCK_PROPERTY, aspectRatioLock);
+                }
 
                 // Also clear per-item provider cache that can bypass empty custom props on next render.
                 boolean hadProviderState = selectedFigurePanel.dataSource != null
@@ -8745,6 +8968,113 @@ public class Fig_Space_ implements PlugIn {
             return modifiedIds;
         }
 
+        private List<FigurePanelItem> getGeometryArrangementTargets() {
+            List<FigurePanelItem> targets = new ArrayList<>();
+            for (FigurePanelItem panel : selectedFigurePanels) {
+                // Nested panels follow their container's layout, as with group dragging.
+                if (panel != null && panel.parentContainer == null) {
+                    targets.add(panel);
+                }
+            }
+            return targets;
+        }
+
+        private void alignSelectedPanels(String edge) {
+            List<FigurePanelItem> targets = getGeometryArrangementTargets();
+            if (targets.size() < 2) {
+                return;
+            }
+            double left = Double.POSITIVE_INFINITY;
+            double top = Double.POSITIVE_INFINITY;
+            double right = Double.NEGATIVE_INFINITY;
+            double bottom = Double.NEGATIVE_INFINITY;
+            for (FigurePanelItem panel : targets) {
+                left = Math.min(left, panel.xMm);
+                top = Math.min(top, panel.yMm);
+                right = Math.max(right, panel.xMm + panel.widthMm);
+                bottom = Math.max(bottom, panel.yMm + panel.heightMm);
+            }
+            for (FigurePanelItem panel : targets) {
+                switch (edge) {
+                    case "Left": panel.xMm = left; break;
+                    case "Right": panel.xMm = right - panel.widthMm; break;
+                    case "Top": panel.yMm = top; break;
+                    case "Bottom": panel.yMm = bottom - panel.heightMm; break;
+                    default: return;
+                }
+                relayoutContainerDescendants(panel);
+            }
+            notifySelectionChanged();
+            repaint();
+        }
+
+        private void distributeSelectedPanels(boolean horizontal) {
+            List<FigurePanelItem> targets = getGeometryArrangementTargets();
+            if (targets.size() < 3) {
+                return;
+            }
+            targets.sort(java.util.Comparator.comparingDouble(panel -> horizontal ? panel.xMm : panel.yMm));
+            FigurePanelItem first = targets.get(0);
+            FigurePanelItem last = targets.get(targets.size() - 1);
+            double start = horizontal ? first.xMm : first.yMm;
+            double end = horizontal ? last.xMm + last.widthMm : last.yMm + last.heightMm;
+            double totalSize = 0.0;
+            for (FigurePanelItem panel : targets) {
+                totalSize += horizontal ? panel.widthMm : panel.heightMm;
+            }
+            double gap = (end - start - totalSize) / (targets.size() - 1);
+            double position = start + (horizontal ? first.widthMm : first.heightMm) + gap;
+            // Keep the first and last panels fixed and space the others equally between them.
+            for (int i = 1; i < targets.size() - 1; i++) {
+                FigurePanelItem panel = targets.get(i);
+                if (horizontal) {
+                    panel.xMm = position;
+                } else {
+                    panel.yMm = position;
+                }
+                relayoutContainerDescendants(panel);
+                position += (horizontal ? panel.widthMm : panel.heightMm) + gap;
+            }
+            notifySelectionChanged();
+            repaint();
+        }
+
+        private void copyPanelGeometry(int panelItemId, boolean copyWidth, boolean copyHeight) {
+            FigurePanelItem panel = findFigurePanelByItemId(panelItemId);
+            if (panel == null) {
+                return;
+            }
+            copiedPanelWidthMm = copyWidth ? panel.widthMm : null;
+            copiedPanelHeightMm = copyHeight ? panel.heightMm : null;
+        }
+
+        private void pastePanelGeometryToSelection(int panelItemId) {
+            FigurePanelItem clickedPanel = findFigurePanelByItemId(panelItemId);
+            if (clickedPanel == null || (copiedPanelWidthMm == null && copiedPanelHeightMm == null)) {
+                return;
+            }
+            List<FigurePanelItem> targets = new ArrayList<>();
+            if (selectedFigurePanels.size() > 1 && selectedFigurePanels.contains(clickedPanel)) {
+                targets.addAll(selectedFigurePanels);
+            } else {
+                targets.add(clickedPanel);
+            }
+            FigurePanelItem activePanel = selectedFigurePanel;
+            try {
+                for (FigurePanelItem target : targets) {
+                    selectedFigurePanel = target;
+                    // Use the same resize rules as the geometry fields, including nested layouts.
+                    updateSelectedFigurePanelBounds(target.xMm, target.yMm,
+                            copiedPanelWidthMm == null ? target.widthMm : copiedPanelWidthMm,
+                            copiedPanelHeightMm == null ? target.heightMm : copiedPanelHeightMm);
+                }
+            } finally {
+                selectedFigurePanel = activePanel;
+                notifySelectionChanged();
+                repaint();
+            }
+        }
+
         private List<Integer> getSelectedFigurePanelIds() {
             List<Integer> ids = new ArrayList<>();
             for (FigurePanelItem panel : selectedFigurePanels) {
@@ -9027,6 +9357,9 @@ public class Fig_Space_ implements PlugIn {
         }
 
         private void notifySelectionChanged() {
+            if (interactionMode == InteractionMode.NONE) {
+                updatePreferredSize();
+            }
             if (selectionListener == null) {
                 return;
             }
