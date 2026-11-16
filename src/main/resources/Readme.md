@@ -313,25 +313,40 @@ built by `scripts/build_and_deploy.sh`.
 
 ### What works
 - **Load**: renders the OMERO image into the panel at the panel's resolution,
-  honoring the image's saved rendering settings (channel colors and display
-  windows read from the server rendering engine).
-- **Double-click / Render opens the source in Fiji**: an interactive render
-  downloads the selected Z/T plane stack (all channels) as a composite Fiji
-  image with the stored LUTs and display windows, overlays a rotatable
-  viewfinder rectangle, and lets the user adjust min/max and LUTs with the
-  normal ImageJ tools (B&C, Channels dialog). **Double-clicking inside the
-  viewfinder confirms** the crop and captures the adjusted display state into
-  the panel.
+  compositing the active channels with the LUTs and display windows from the
+  image's saved rendering settings on the server.
+- **Virtual hyperstack viewer**: an interactive render (Render button or
+  double-click) opens the image in Fiji as a **virtual hyperstack** — every
+  channel, Z slice, and time point is fetched from OMERO on demand while you
+  browse with the sliders. The image opens as a composite with all channels
+  visible, LUTs and display windows from the server rendering settings. The
+  channel slider does not change the composite display; use the **Channels
+  window** (Image > Color > Channels Tool…) to switch composite/color mode or
+  toggle channels, and the B&C dialog to adjust per-channel min/max and LUTs —
+  everything you set there is captured into the panel on confirmation.
+- **Viewfinder**: the FigureJ viewfinder (rotatable rectangle, double-click
+  inside to confirm) is reused for OMERO panels. Confirming uses the plane
+  you are currently looking at (Z/T/C) and captures the adjusted display
+  state into the panel.
 - **Split channels** (panel right-click): creates one panel per active
-  channel, re-rendered from OMERO with that channel's LUT and display window.
+  channel, re-rendered from OMERO with that channel's LUT and display window
+  at the stored Z/T.
 - **Copy/paste display settings and LUTs** (panel right-click): OMERO panels
   report their channel count, LUT tables, and per-channel display windows, so
   these can be copied from an OMERO panel — or from a FigureJ panel — and
-  pasted onto other panels with a matching channel count. Headless re-renders
-  apply the pasted state to fresh raw-plane reads.
-- **Crop persistence**: after a viewfinder render, the source rectangle is
-  stored with the panel; re-renders (paste settings, split, duplicate) crop
-  the fresh OMERO data to the same rectangle.
+  pasted onto other panels with a matching channel count.
+- **Link / unlink** (panel right-click): OMERO panels participate in the
+  FigureJ link groups. A viewfinder confirmation on one linked panel
+  propagates the crop rectangle **and the plane selection (Z/T) plus the
+  display state (LUTs + windows)** to the other linked OMERO panels, which
+  re-render headlessly — channel visibility stays per panel, so
+  split-channel members keep rendering their own channel.
+- **Scale bar**: OMERO panels support the canvas scale bar (and its per-panel
+  drag placement), calibrated from the OMERO physical pixel size when the
+  image carries one.
+- **Crop persistence**: after a viewfinder render, the source rectangle and
+  plane selection are stored with the panel; re-renders (paste settings,
+  split, duplicate, linked views) crop fresh OMERO data at the stored plane.
 
 ### Requirements
 - The **OMERO.imagej** plugin must be installed in Fiji (a jar named
@@ -342,26 +357,42 @@ built by `scripts/build_and_deploy.sh`.
 ### Item Properties
 | Property | Meaning |
 | --- | --- |
-| OMERO server | Host name, default `omero-server.epfl.ch` (prototyping default). |
-| Port | OMERO port, default `4064`. |
-| User name | OMERO user name, default `guiet` (prototyping default). |
-| Image ID | Numeric OMERO image ID, default `199153` (prototyping default). |
-| Mode | `Channels (rendering settings)` composites the active channels with their LUTs and display windows. `Single plane (grayscale)` renders one channel without LUTs. |
-| Z slice / T frame | Plane to render; empty uses the image's default plane. |
-| Channel (single plane mode) | Channel to render in single plane mode; empty means channel 1. |
+| OMERO server | Host name (e.g. `omero-server.epfl.ch`). |
+| Port | OMERO port (default `4064`). |
+| User name | OMERO user name. |
+| Image ID | Numeric OMERO image ID. |
+| Mode | `Channels (rendering settings)` composites the active channels with their LUTs and display windows. `Single plane (grayscale)` renders the selected channel without LUTs. |
+| Scalebar | Scale bar length; empty hides it. Calibrated with the image's physical pixel size when available. |
 
-Server, port, user name, and image ID default to the prototyping values
-above; blank fields fall back to those defaults, and the values used by a
-successful render are stored with the panel. When the panel is rendered and
-the password is not yet known for this Fiji session, a small connection
-dialog asks for it (the other fields are prefilled from the panel). The
-password is kept in memory for the session only — never written to the
-figure file or to disk — and is asked again after restarting Fiji or when
-the server rejects it.
+There are no baked-in server/user/ID values. The connection values you use
+are remembered **per Fiji installation in the ImageJ preferences**
+(`IJ_Prefs.txt` in your home directory) and pre-fill new panels and the
+connection dialog — they are not written into figure files. The Z/T/C plane
+is chosen interactively in the virtual hyperstack viewer and stored with the
+panel at viewfinder confirmation.
+
+### Password handling (security)
+- The password is **never stored anywhere**: not in the figure file, not in
+  the ImageJ preferences, not on disk, and never written to the log.
+- It is entered once per Fiji session through a dialog with a masked
+  `JPasswordField`, then kept **in memory only** (a private, in-process map
+  keyed by server/port/user) so you do not have to retype it for every panel.
+- It is handed to the OMERO Java gateway in memory only, to open the session.
+- It is dropped as soon as the server rejects it (the next render asks
+  again), and disappears when Fiji exits.
+- Sharing or archiving figure files is therefore safe; whoever restarts Fiji
+  needs the password again.
+
+### Connection-dialog behavior
+When a panel is rendered and the password is not yet known for this Fiji
+session, a small connection dialog asks for it (server, port, user name and
+image ID are prefilled from the panel or the remembered preferences). On
+success the connection values are saved to the ImageJ preferences and reused
+by future panels, sessions, and the login dialog.
 
 Notes and limitations:
-- The interactive viewfinder downloads one plane per channel at the chosen
-  Z/T; very large planes take a moment to download.
+- The virtual hyperstack fetches planes on demand while the viewfinder window
+  is open; very large planes take a moment to arrive on first visit.
 - Pasted LUTs are applied by FigSpace's Base64 LUT-table convention; OMERO
   lookup-table names configured on the server are approximated by their
   channel colors.

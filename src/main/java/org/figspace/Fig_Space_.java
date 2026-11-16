@@ -113,6 +113,7 @@ public class Fig_Space_ implements PlugIn {
     private static final int FRAME_HEIGHT = 850;
     private static final String GUIDE_ITEM_TYPE = "guide";
     private static final String FIGUREJ_PANEL_TYPE = "FigureJ Panel Selection";
+    private static final String OMERO_PANEL_TYPE = "OMERO";
     private static final String PAGE_ITEM_TYPE = PageContentProvider.TYPE_NAME;
     private static final String SOURCE_FILE_PROPERTY_KEY = "sourceFile";
     private static final String INTERPOLATION_PROPERTY_KEY = "interpolation";
@@ -125,6 +126,12 @@ public class Fig_Space_ implements PlugIn {
     private static final String REGION_WIDTH = "_sourceRegionWidthMm";
 
     private static final String REGION_LIST = "_sourceRegions";
+
+    // Provider load failures are logged once per name: discovery runs several
+    // times (one pass per class loader) and a permanently missing optional
+    // dependency would otherwise repeat the same line on every pass.
+    private static final java.util.Set<String> LOGGED_PROVIDER_FAILURES =
+            java.util.Collections.synchronizedSet(new java.util.HashSet<>());
 
     private static ArrayList<Map<String, String>> readSourceRegions(Map<String, String> properties) {
         ArrayList<Map<String, String>> regions = new ArrayList<>();
@@ -1274,8 +1281,7 @@ public class Fig_Space_ implements PlugIn {
             sourceRegionMenu.add(getSourceRegionItem);
             JMenuItem highlightSourceRegionItem = new JMenuItem("Highlight");
             highlightSourceRegionItem.setEnabled(copiedSourceRegion != null
-                    && FIGUREJ_PANEL_TYPE.equals(snapshot.typeName)
-                    && canvas.canUncropFigureJPanel(snapshot.selectedItemId));
+                    && canvas.canHighlightSourceRegion(snapshot.selectedItemId));
             highlightSourceRegionItem.addActionListener(e -> {
                 if (canvas.selectFigurePanelByItemId(snapshot.selectedItemId)) {
                     if (canvas.addSourceRegionOverlay(snapshot.selectedItemId, copiedSourceRegion)) {
@@ -2182,7 +2188,12 @@ public class Fig_Space_ implements PlugIn {
                         consecutiveFailures = 0;
                     } catch (Throwable ex) {
                         consecutiveFailures++;
-                        logDiscoveryIssue("Fig_Space: skipping a content provider that could not be loaded: " + ex);
+                        // Dedupe on the message: a permanently missing optional
+                        // dependency must not repeat on every discovery pass.
+                        String message = "Fig_Space: skipping a content provider that could not be loaded: " + ex;
+                        if (LOGGED_PROVIDER_FAILURES.add(message)) {
+                            logDiscoveryIssue(message);
+                        }
                         continue;
                     }
                     try {
@@ -6247,7 +6258,7 @@ public class Fig_Space_ implements PlugIn {
             }
 
             private ScaleBarGeometry computeScaleBarGeometry(FigurePanelItem panel) {
-                if (panel == null || !isFigureJPanel(panel) || !panel.childPanels.isEmpty()) {
+                if (panel == null || !isLinkedImagePanel(panel) || !panel.childPanels.isEmpty()) {
                     return null;
                 }
 
@@ -6323,6 +6334,17 @@ public class Fig_Space_ implements PlugIn {
                 return FIGUREJ_PANEL_TYPE.equalsIgnoreCase(panel.typeName.trim());
             }
 
+            private boolean isOmeroPanel(FigurePanelItem panel) {
+                return panel != null && OMERO_PANEL_TYPE.equalsIgnoreCase(
+                        panel.typeName == null ? "" : panel.typeName.trim());
+            }
+
+            /** Panels backed by a croppable source image: they support the
+             * viewfinder link/linked-view flow and canvas scale bars. */
+            private boolean isLinkedImagePanel(FigurePanelItem panel) {
+                return isFigureJPanel(panel) || isOmeroPanel(panel);
+            }
+
             private String resolveScaleBarUnitLabel(FigurePanelItem panel) {
                 if (panel == null || panel.imageData == null) {
                     return "px";
@@ -6380,7 +6402,7 @@ public class Fig_Space_ implements PlugIn {
                     double oldHeightMm,
                     double newWidthMm,
                     double newHeightMm) {
-                if (!isFigureJPanel(panel) || panel.customProperties == null) {
+                if (!isLinkedImagePanel(panel) || panel.customProperties == null) {
                     return;
                 }
 
@@ -7268,7 +7290,7 @@ public class Fig_Space_ implements PlugIn {
                 if (typeChanged && TextContentProvider.TYPE_NAME.equals(typeName)) {
                     selectedFigurePanel.customProperties.putAll(TextContentProvider.captureFont());
                 }
-                if (!isFigureJPanel(selectedFigurePanel) && previousLinkGroupId > 0) {
+                if (!isLinkedImagePanel(selectedFigurePanel) && previousLinkGroupId > 0) {
                     selectedFigurePanel.linkGroupId = 0;
                     dissolveSingletonLinkGroups(Collections.singleton(previousLinkGroupId));
                 }
@@ -7803,7 +7825,8 @@ public class Fig_Space_ implements PlugIn {
 
                 // The interactive viewfinder needs the UI thread for mouse feedback;
                 // do not start the overlay's repaint timer while it is in use.
-                boolean interactiveViewfinder = provider instanceof FigureJContentPovider
+                boolean interactiveViewfinder = (provider instanceof FigureJContentPovider
+                        || OMERO_PANEL_TYPE.equalsIgnoreCase(typeName == null ? "" : typeName.trim()))
                         && !headlessViewFinder;
                 final Runnable finishWaiting = interactiveViewfinder
                         ? () -> { }
@@ -7872,7 +7895,7 @@ public class Fig_Space_ implements PlugIn {
                                 repaint();
                                 if (!headlessViewFinder
                                         && targetPanel.linkGroupId > 0
-                                        && isFigureJPanel(targetPanel)
+                                        && isLinkedImagePanel(targetPanel)
                                         && linkedViewUpdateListener != null) {
                                     linkedViewUpdateListener.linkedViewUpdated(targetPanel.internalImageId);
                                 }
@@ -8055,6 +8078,13 @@ public class Fig_Space_ implements PlugIn {
         private double[][] getPanelSourceRegion(int panelItemId) {
             FigurePanelItem panel = findFigurePanelByItemId(panelItemId);
             return panel == null ? null : parseSourceRectCoords(panel.sourceRectCoords);
+        }
+
+        /** Panels that can display a highlighted source region overlay. */
+        private boolean canHighlightSourceRegion(int panelItemId) {
+            FigurePanelItem panel = findFigurePanelByItemId(panelItemId);
+            return panel != null && isLinkedImagePanel(panel)
+                    && getPanelSourceRegion(panelItemId) != null;
         }
 
         private double[][] parseSourceRectCoords(String raw) {
@@ -8720,12 +8750,12 @@ public class Fig_Space_ implements PlugIn {
 
         private boolean canLinkSelectedPanels(int panelItemId) {
             FigurePanelItem panel = findFigurePanelByItemId(panelItemId);
-            if (panel == null || !isFigureJPanel(panel) || !selectedFigurePanels.contains(panel)) {
+            if (panel == null || !isLinkedImagePanel(panel) || !selectedFigurePanels.contains(panel)) {
                 return false;
             }
             int eligibleCount = 0;
             for (FigurePanelItem selected : selectedFigurePanels) {
-                if (isFigureJPanel(selected)) {
+                if (isLinkedImagePanel(selected)) {
                     eligibleCount++;
                 }
             }
@@ -8738,7 +8768,7 @@ public class Fig_Space_ implements PlugIn {
             }
             int linkGroupId = nextLinkGroupId();
             for (FigurePanelItem panel : selectedFigurePanels) {
-                if (isFigureJPanel(panel)) {
+                if (isLinkedImagePanel(panel)) {
                     panel.linkGroupId = linkGroupId;
                 }
             }
@@ -8814,7 +8844,7 @@ public class Fig_Space_ implements PlugIn {
 
         private List<Integer> applyViewGeometryToLinkedPanels(int sourcePanelId) {
             FigurePanelItem source = findFigurePanelByItemId(sourcePanelId);
-            if (source == null || source.linkGroupId <= 0 || !isFigureJPanel(source)
+            if (source == null || source.linkGroupId <= 0 || !isLinkedImagePanel(source)
                     || source.sourceRectCoords == null || source.sourceRectCoords.trim().isEmpty()) {
                 return Collections.emptyList();
             }
@@ -8827,7 +8857,7 @@ public class Fig_Space_ implements PlugIn {
             for (FigurePanelItem target : figurePanels) {
                 if (target == null || target == source
                         || target.linkGroupId != source.linkGroupId
-                        || !isFigureJPanel(target)
+                        || !isLinkedImagePanel(target)
                         || target.imageData == null
                         || target.imageData.getFilePath() == null
                         || target.imageData.getFilePath().trim().isEmpty()) {
@@ -8837,6 +8867,30 @@ public class Fig_Space_ implements PlugIn {
                 target.sourceRectPanelWidthMm = target.widthMm;
                 target.sourceRectPanelHeightMm = target.heightMm;
                 target.imageData.setCoords(coordinates[0].clone(), coordinates[1].clone());
+                if (isOmeroPanel(target) && isOmeroPanel(source) && source.imageData != null) {
+                    // Linked OMERO panels share the same image view: propagate
+                    // the plane selection (Z/T) and the display state (LUTs +
+                    // windows) captured by the source panel's last viewfinder
+                    // confirmation. Channel visibility stays per panel, so
+                    // split-channel members keep rendering their own channel.
+                    DataSource viewState = source.imageData;
+                    int[] sourceDimensions = viewState.getDimensions();
+                    int[] targetDimensions = target.imageData.getDimensions();
+                    boolean sameChannels = sourceDimensions != null && targetDimensions != null
+                            && sourceDimensions.length >= 3 && targetDimensions.length >= 3
+                            && sourceDimensions[2] == targetDimensions[2];
+                    if (sameChannels) {
+                        target.imageData.setSlice(viewState.getSlice());
+                        target.imageData.setFrame(viewState.getFrame());
+                        String[] luts = viewState.getChannelLuts();
+                        double[] mins = viewState.getChannelDisplayMins();
+                        double[] maxs = viewState.getChannelDisplayMaxs();
+                        if (luts != null && mins != null && maxs != null) {
+                            target.imageData.setCompositeDisplayState(
+                                    viewState.getCompositeDisplayMode(), luts, mins, maxs);
+                        }
+                    }
+                }
                 targetIds.add(target.internalImageId);
             }
             if (!targetIds.isEmpty()) {

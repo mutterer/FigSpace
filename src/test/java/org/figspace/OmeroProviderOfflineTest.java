@@ -54,9 +54,10 @@ public class OmeroProviderOfflineTest {
             System.exit(1);
         }
 
-        // 2. Type name and declared properties. The password must never be a
-        //    panel property because panel properties are persisted inside the
-        //    figure file.
+        // 3. Connection values must NOT be baked into the code: the defaults
+        //    are blank and the remembered values live in the ImageJ
+        //    preferences. The password must never be a panel property because
+        //    panel properties are persisted inside the figure file.
         String typeName = (String) providerType.getMethod("getTypeName").invoke(provider);
         System.out.println("type name: " + typeName);
         if (!"OMERO".equals(typeName)) {
@@ -66,29 +67,24 @@ public class OmeroProviderOfflineTest {
         List<ProviderProperty> properties =
                 (List<ProviderProperty>) providerType.getMethod("getCustomProperties").invoke(provider);
         System.out.println("custom properties: " + properties.size());
+        Map<String, String> defaults = new LinkedHashMap<>();
         for (ProviderProperty property : properties) {
             System.out.println("  - " + property.getKey() + " [" + property.getType() + "] default='"
                     + property.getDefaultValue() + "' options=" + property.getOptions());
+            defaults.put(property.getKey(), property.getDefaultValue());
             if (property.getKey().toLowerCase(Locale.ROOT).contains("password")) {
                 System.out.println("FAIL: password must not be a persisted panel property");
                 failures++;
             }
         }
-        if (properties.size() != 8) {
+        if (properties.size() != 6) {
             failures++;
         }
-
-        // 3. Prototyping defaults must be declared so blank panels prefill.
-        Map<String, String> defaults = new LinkedHashMap<>();
-        for (ProviderProperty property : properties) {
-            defaults.put(property.getKey(), property.getDefaultValue());
-        }
-        boolean defaultsOk = "omero-server.epfl.ch".equals(defaults.get("server"))
-                && "guiet".equals(defaults.get("username"))
-                && "199153".equals(defaults.get("imageId"))
-                && "4064".equals(defaults.get("port"));
-        System.out.println("prototyping defaults present: " + defaultsOk);
-        if (!defaultsOk) {
+        boolean noBakedInConnection = "".equals(defaults.get("server"))
+                && "".equals(defaults.get("username"))
+                && "".equals(defaults.get("imageId"));
+        System.out.println("no baked-in connection defaults: " + noBakedInConnection);
+        if (!noBakedInConnection) {
             failures++;
         }
 
