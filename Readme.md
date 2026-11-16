@@ -153,13 +153,13 @@ Fits the figure panels into the viewport.
 ### Running and editing scripts
 
 1. Click **Editor** in the Fig_Space toolbar.
-2. Click **New FigScript Macro** to create a macro tab starting with `//@FigScript v=0.2.5` (using the running Fig_Space version).
+2. Click **New FigScript Macro** to create a macro tab starting with `//@FigScript v=0.2.7` (using the running Fig_Space version).
 3. Write your macro, then click **Run** immediately beside the New button.
 
 For example, open an image in ImageJ, then run:
 
 ```javascript
-//@FigScript v=0.2.5
+//@FigScript v=0.2.7
 panel = addPanel(0, 0, 60, 40);
 setPanelLabel(panel, "A");
 assignImage(panel);

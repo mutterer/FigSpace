@@ -107,7 +107,7 @@ import org.w3c.dom.NodeList;
 
 public class Fig_Space_ implements PlugIn {
 
-    public static final String VERSION = "0.2.6";
+    public static final String VERSION = "0.2.7";
     private static final String ASPECT_RATIO_LOCK_PROPERTY = "figspace.aspectRatioLocked";
     private static final int FRAME_WIDTH = 1300;
     private static final int FRAME_HEIGHT = 850;
@@ -774,9 +774,13 @@ public class Fig_Space_ implements PlugIn {
             nestedRectsPanel.add(createLabeledFieldRow("Num", this.nestedSplitCountField));
             nestedRectsPanel.add(Box.createVerticalStrut(8));
 
-            JButton horizontalSplitButton = new JButton("⸺");
+            JButton horizontalSplitButton = new JButton(new SvgBarIcon("/icons/split-horizontal.svg"));
+            horizontalSplitButton.setToolTipText("Split horizontally");
+            horizontalSplitButton.getAccessibleContext().setAccessibleName("Split horizontally");
             horizontalSplitButton.addActionListener(e -> splitSelectedPanel(SplitOrientation.HORIZONTAL));
-            JButton verticalSplitButton = new JButton("|");
+            JButton verticalSplitButton = new JButton(new SvgBarIcon("/icons/split-vertical.svg"));
+            verticalSplitButton.setToolTipText("Split vertically");
+            verticalSplitButton.getAccessibleContext().setAccessibleName("Split vertically");
             verticalSplitButton.addActionListener(e -> splitSelectedPanel(SplitOrientation.VERTICAL));
             nestedRectsPanel.add(createButtonRow(horizontalSplitButton, verticalSplitButton));
             nestedRectsPanel.add(Box.createVerticalStrut(6));
@@ -899,6 +903,7 @@ public class Fig_Space_ implements PlugIn {
             installNudgeFieldBehavior();
             installDeleteKeyBinding();
             installCopyPasteKeyBinding();
+            installSelectAllKeyBinding();
             installArrowKeyBinding();
             installSpacePanKeyListener();
             installRepaintSync();
@@ -2383,6 +2388,20 @@ public class Fig_Space_ implements PlugIn {
                         return;
                     }
                     canvas.pasteCopiedFigurePanel(5.0, 5.0);
+                }
+            });
+        }
+
+        private void installSelectAllKeyBinding() {
+            JComponent root = getRootPane();
+            root.getInputMap(JComponent.WHEN_IN_FOCUSED_WINDOW)
+                    .put(KeyStroke.getKeyStroke("ctrl A"), "select-all-panels");
+            root.getActionMap().put("select-all-panels", new AbstractAction() {
+                @Override
+                public void actionPerformed(ActionEvent e) {
+                    if (!isTextInputFocused()) {
+                        canvas.selectAllFigurePanels();
+                    }
                 }
             });
         }
@@ -4690,7 +4709,7 @@ public class Fig_Space_ implements PlugIn {
                             return;
                         }
 
-                        if (e.isShiftDown()) {
+                        if (e.isControlDown()) {
                             requestCanvasFocusForShortcuts();
                             marqueeStartPointPx = e.getPoint();
                             marqueeCurrentPointPx = e.getPoint();
@@ -4792,7 +4811,7 @@ public class Fig_Space_ implements PlugIn {
                     public void mouseClicked(MouseEvent e) {
                         FigurePanelItem panel = pressedPanel;
                         pressedPanel = null;
-                        if (!SwingUtilities.isLeftMouseButton(e) || e.isAltDown() || e.isShiftDown()
+                        if (!SwingUtilities.isLeftMouseButton(e) || e.isAltDown() || e.isControlDown()
                                 || panel == null || panel != selectedFigurePanel) {
                             lastClickedPanel = null;
                             return;
@@ -4807,6 +4826,10 @@ public class Fig_Space_ implements PlugIn {
 
                     @Override
                     public void mouseReleased(MouseEvent e) {
+                        if (interactionMode == InteractionMode.DRAW && activeFigurePanel != null) {
+                            updateDrawRectangle(e);
+                            notifySelectionChanged();
+                        }
                         if (interactionMode == InteractionMode.MARQUEE) {
                             finishMarqueeSelection(e.getPoint());
                         } else if (interactionMode == InteractionMode.NESTED_PANEL_DRAG) {
@@ -4888,7 +4911,7 @@ public class Fig_Space_ implements PlugIn {
                         }
 
                         if (interactionMode == InteractionMode.DRAW && activeFigurePanel != null) {
-                            updateRectFromTwoPoints(activeFigurePanel, drawStartXmm, drawStartYmm, xMm, yMm);
+                            updateDrawRectangle(e);
                             notifySelectionChanged();
                             repaint();
                             return;
@@ -4913,7 +4936,7 @@ public class Fig_Space_ implements PlugIn {
                             figurePanels.add(panel);
                             activeFigurePanel = panel;
                             setSelectedFigurePanel(panel);
-                            updateRectFromTwoPoints(activeFigurePanel, drawStartXmm, drawStartYmm, xMm, yMm);
+                            updateDrawRectangle(e);
                             notifySelectionChanged();
                             repaint();
                             return;
@@ -6695,6 +6718,20 @@ public class Fig_Space_ implements PlugIn {
                     yMm = resizeAnchorYmm + Math.copySign(height, dy);
                 }
                 updateRectFromTwoPoints(panel, resizeAnchorXmm, resizeAnchorYmm, xMm, yMm);
+            }
+
+            private void updateDrawRectangle(MouseEvent e) {
+                double xMm = xPixelToMm(e.getX());
+                double yMm = yPixelToMm(e.getY());
+                if (e.isShiftDown()) {
+                    double dx = xMm - drawStartXmm;
+                    double dy = yMm - drawStartYmm;
+                    // Keep the starting corner fixed in every drag direction.
+                    double side = Math.max(MIN_PANEL_SIZE_MM, Math.max(Math.abs(dx), Math.abs(dy)));
+                    xMm = drawStartXmm + Math.copySign(side, dx);
+                    yMm = drawStartYmm + Math.copySign(side, dy);
+                }
+                updateRectFromTwoPoints(activeFigurePanel, drawStartXmm, drawStartYmm, xMm, yMm);
             }
 
             private void updateRectFromTwoPoints(FigurePanelItem panel, double x1, double y1, double x2, double y2) {
@@ -8498,6 +8535,24 @@ public class Fig_Space_ implements PlugIn {
                 panel.yMm += deltaYmm;
                 relayoutContainerDescendants(panel);
             }
+        }
+
+        private void selectAllFigurePanels() {
+            selectedFigurePanels.clear();
+            selectedFigurePanel = null;
+            for (FigurePanelItem panel : figurePanels) {
+                if (!isPage(panel)) {
+                    selectedFigurePanels.add(panel);
+                    selectedFigurePanel = panel;
+                }
+            }
+            clearGuideSelectionInternal();
+            if (selectedFigurePanel != null && previewMode) {
+                setPreviewMode(false);
+            }
+            requestCanvasFocusForShortcuts();
+            notifySelectionChanged();
+            repaint();
         }
 
         private void toggleFigurePanelSelection(FigurePanelItem panel) {
