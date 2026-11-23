@@ -1188,10 +1188,15 @@ public class FigureJContentPovider implements FigureContentProvider, PlugIn {
                 || savedMode == CompositeImage.GRAYSCALE) {
             composite.setMode(savedMode);
         }
+        // A windowless composite does not update its current processor in setChannelLut.
+        // Apply the restored channel range there before rendering the composite.
+        LUT currentLut = composite.getChannelLut(composite.getChannel());
+        composite.setDisplayRange(currentLut.min, currentLut.max);
         if (savedMode == CompositeImage.COMPOSITE && encodedChannels != null && !encodedChannels.isEmpty()) {
             imp.setActiveChannels(encodedChannels.indexOf('1') < 0 ? "11111111" : encodedChannels);
         }
-        composite.updateAllChannelsAndDraw();
+        // ImageJ's updateAllChannelsAndDraw copies the current range to every channel.
+        composite.updateAndDraw();
     }
 
     private void applyStoredDisplayRange(ImagePlus imp, DataSource metadata) {

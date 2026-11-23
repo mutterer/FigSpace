@@ -107,7 +107,7 @@ import org.w3c.dom.NodeList;
 
 public class Fig_Space_ implements PlugIn {
 
-    public static final String VERSION = "0.2.7";
+    public static final String VERSION = "0.2.8";
     private static final String ASPECT_RATIO_LOCK_PROPERTY = "figspace.aspectRatioLocked";
     private static final int FRAME_WIDTH = 1300;
     private static final int FRAME_HEIGHT = 850;
@@ -4621,6 +4621,18 @@ public class Fig_Space_ implements PlugIn {
                         pressedPanel = null;
                         reportMousePosition(e.getPoint());
 
+                        // macOS also marks Ctrl + left press as a popup trigger.
+                        if (SwingUtilities.isLeftMouseButton(e) && e.isControlDown()
+                                && !e.isAltDown() && !spacePanDown) {
+                            requestCanvasFocusForShortcuts();
+                            marqueeStartPointPx = e.getPoint();
+                            marqueeCurrentPointPx = e.getPoint();
+                            marqueeClickPanel = findFigurePanelAt(xPixelToMm(e.getX()), yPixelToMm(e.getY()));
+                            interactionMode = InteractionMode.MARQUEE;
+                            repaint();
+                            return;
+                        }
+
                         if (!spacePanDown && figurePanels.isEmpty() && SwingUtilities.isLeftMouseButton(e)
                                 && updateSitesLinkBounds.contains(e.getPoint())) {
                             ij.IJ.doCommand("Update...");
@@ -4670,16 +4682,6 @@ public class Fig_Space_ implements PlugIn {
                             interactionMode = InteractionMode.GUIDE_ADJUST;
                             activeGuideOrientation = guideHandleHit.orientation;
                             activeGuideIndex = guideHandleHit.index;
-                            return;
-                        }
-
-                        if (e.isControlDown()) {
-                            requestCanvasFocusForShortcuts();
-                            marqueeStartPointPx = e.getPoint();
-                            marqueeCurrentPointPx = e.getPoint();
-                            marqueeClickPanel = findFigurePanelAt(xMm, yMm);
-                            interactionMode = InteractionMode.MARQUEE;
-                            repaint();
                             return;
                         }
 
@@ -4945,9 +4947,10 @@ public class Fig_Space_ implements PlugIn {
                         }
 
                         if (interactionMode == InteractionMode.RESIZE && activeFigurePanel != null) {
-                            double snapOffsetMm = e.isShiftDown() ? labelCornerSnapThresholdMm : 0.0;
+                            boolean constrainSquare = e.isShiftDown();
+                            double snapOffsetMm = constrainSquare ? labelCornerSnapThresholdMm : 0.0;
                             SnapPosition snappedCorner = snapResizeCorner(activeFigurePanel, xMm, yMm, snapOffsetMm);
-                            resizePanelFromCorner(activeFigurePanel, snappedCorner.xMm, snappedCorner.yMm);
+                            resizePanelFromCorner(activeFigurePanel, snappedCorner.xMm, snappedCorner.yMm, constrainSquare);
                             relayoutContainerDescendants(activeFigurePanel);
                             notifySelectionChanged();
                             repaint();
@@ -6671,14 +6674,15 @@ public class Fig_Space_ implements PlugIn {
                 }
             }
 
-            private void resizePanelFromCorner(FigurePanelItem panel, double xMm, double yMm) {
-                if (Boolean.parseBoolean(panel.customProperties.get(ASPECT_RATIO_LOCK_PROPERTY))) {
+            private void resizePanelFromCorner(FigurePanelItem panel, double xMm, double yMm, boolean constrainSquare) {
+                if (constrainSquare || Boolean.parseBoolean(panel.customProperties.get(ASPECT_RATIO_LOCK_PROPERTY))) {
+                    double aspectRatio = constrainSquare ? 1.0 : resizeAspectRatio;
                     double dx = xMm - resizeAnchorXmm;
                     double dy = yMm - resizeAnchorYmm;
                     // The farther-moving axis drives the size; the opposite corner stays fixed.
-                    double height = Math.max(Math.abs(dy), Math.abs(dx) / resizeAspectRatio);
-                    height = Math.max(height, Math.max(MIN_PANEL_SIZE_MM, MIN_PANEL_SIZE_MM / resizeAspectRatio));
-                    xMm = resizeAnchorXmm + Math.copySign(height * resizeAspectRatio, dx);
+                    double height = Math.max(Math.abs(dy), Math.abs(dx) / aspectRatio);
+                    height = Math.max(height, Math.max(MIN_PANEL_SIZE_MM, MIN_PANEL_SIZE_MM / aspectRatio));
+                    xMm = resizeAnchorXmm + Math.copySign(height * aspectRatio, dx);
                     yMm = resizeAnchorYmm + Math.copySign(height, dy);
                 }
                 updateRectFromTwoPoints(panel, resizeAnchorXmm, resizeAnchorYmm, xMm, yMm);
@@ -9263,6 +9267,16 @@ public class Fig_Space_ implements PlugIn {
             activeChannels[selectedChannel - 1] = true;
             copy.imageData.setActiveChannels(activeChannels);
             copy.imageData.setActChs(buildSingleActiveChannelMask(selectedChannel, channelCount));
+            double[] mins = copy.imageData.getChannelDisplayMins();
+            double[] maxs = copy.imageData.getChannelDisplayMaxs();
+            int channelIndex = selectedChannel - 1;
+            if (mins != null && maxs != null && channelIndex < mins.length && channelIndex < maxs.length
+                    && Double.isFinite(mins[channelIndex]) && Double.isFinite(maxs[channelIndex])
+                    && maxs[channelIndex] >= mins[channelIndex]) {
+                copy.imageData.setDisplayRange(mins[channelIndex], maxs[channelIndex]);
+            } else if (selectedChannel != copy.imageData.getChannel()) {
+                copy.imageData.setDisplayRange(-1.0, -1.0);
+            }
             copy.imageData.setChannel(selectedChannel);
             copy.customProperties = new LinkedHashMap<>(sourcePanel.customProperties);
             copy.imageContent = duplicateBufferedImage(sourcePanel.imageContent);

@@ -12,9 +12,9 @@
 
     <groupId>org.figspace</groupId>
     <artifactId>fig_space</artifactId>
-    <version>0.2.7</version>
-    <name>fig_space</name>
-    <description>Figure composition and content providers for ImageJ 1.</description>
+    <version>0.2.8</version>
+    <name>FigSpace</name>
+    <description>FigSpace: figure composition and content providers for Fiji.</description>
 
     <properties>
         <!-- Flexmark 0.64.8 requires Java 11. -->
