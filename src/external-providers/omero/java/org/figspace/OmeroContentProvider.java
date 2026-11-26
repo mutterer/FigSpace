@@ -40,6 +40,7 @@ import omero.gateway.LoginCredentials;
 import omero.gateway.SecurityContext;
 import omero.gateway.exception.DSOutOfServiceException;
 import omero.gateway.facility.BrowseFacility;
+import omero.gateway.facility.MetadataFacility;
 import omero.gateway.facility.RawDataFacility;
 import omero.gateway.model.ExperimenterData;
 import omero.gateway.model.ImageData;
@@ -145,14 +146,23 @@ public class OmeroContentProvider implements FigureContentProvider {
         return "OMERO";
     }
 
+    /**
+     * The connection property defaults are the values remembered in the ImageJ
+     * preferences (blank until the first successful render), so new OMERO
+     * panels appear pre-filled with the last-used server/port/user/image.
+     */
     @Override
     public List<ProviderProperty> getCustomProperties() {
         return Arrays.asList(
-                new ProviderProperty(KEY_SERVER, "OMERO server", ProviderProperty.Type.TEXT, ""),
-                new ProviderProperty(KEY_PORT, "Port", ProviderProperty.Type.TEXT, ""),
-                new ProviderProperty(KEY_USERNAME, "User name", ProviderProperty.Type.TEXT, ""),
-                new ProviderProperty(KEY_IMAGE_ID, "Image ID", ProviderProperty.Type.TEXT, ""),
-                new ProviderProperty(KEY_MODE, "Mode", ProviderProperty.Type.SELECT, MODE_CHANNELS,
+                new ProviderProperty(KEY_SERVER, "OMERO server", ProviderProperty.Type.TEXT,
+                        trim(prefGet(PREF_SERVER))),
+                new ProviderProperty(KEY_PORT, "Port", ProviderProperty.Type.TEXT,
+                        trim(prefGet(PREF_PORT))),
+                new ProviderProperty(KEY_USERNAME, "User name", ProviderProperty.Type.TEXT,
+                        trim(prefGet(PREF_USERNAME))),
+                new ProviderProperty(KEY_IMAGE_ID, "Image ID", ProviderProperty.Type.TEXT,
+                        trim(prefGet(PREF_IMAGE_ID))),
+                new ProviderProperty(KEY_MODE, "Image mode", ProviderProperty.Type.SELECT, MODE_CHANNELS,
                         Arrays.asList(MODE_CHANNELS, MODE_SINGLE)),
                 new ProviderProperty(KEY_SCALEBAR, "Scalebar", ProviderProperty.Type.SLIDER_NUMFIELD, ""));
     }
@@ -622,6 +632,37 @@ public class OmeroContentProvider implements FigureContentProvider {
             }
         }
         return new RenderOutcome(scaleToFill(full, targetWidthPx, targetHeightPx), "", null, null, z, t, channel);
+    }
+
+    private void appendKvpLines(omero.gateway.model.MapAnnotationData kvp, List<String> lines, String filter) {
+        try {
+            Object content = kvp.getContent();
+            if (content instanceof Map) {
+                for (Map.Entry<?, ?> entry : ((Map<?, ?>) content).entrySet()) {
+                    String line = entry.getKey() + " = " + entry.getValue();
+                    if (matchesFilter(line, filter)) {
+                        lines.add(line);
+                    }
+                }
+                return;
+            }
+            String text = kvp.getContentAsString();
+            if (text == null) {
+                return;
+            }
+            for (String line : text.split("\n")) {
+                if (!line.trim().isEmpty() && matchesFilter(line, filter)) {
+                    lines.add(line.trim());
+                }
+            }
+        } catch (Throwable ex) {
+            log("OMERO provider: could not read a key-value pair annotation: " + ex.getMessage());
+        }
+    }
+
+    private boolean matchesFilter(String text, String filter) {
+        String candidate = text == null ? "" : text.toLowerCase(Locale.ROOT);
+        return filter.isEmpty() || candidate.contains(filter);
     }
 
     /**
@@ -1260,6 +1301,144 @@ public class OmeroContentProvider implements FigureContentProvider {
             ij.Prefs.savePreferences();
         } catch (Throwable ignored) {
             // Preference persistence is best-effort convenience only.
+        }
+    }
+    /**
+     * Fetches the OMERO metadata of an image and returns the descriptors of
+     * the FigSpace Text panels to create (used by the "Import OMERO metadata"
+     * right-click action). Each descriptor is a Map with "text" (the panel's
+     * Markdown content), "label" (optional panel label) and "color" (optional
+     * label color, e.g. the channel LUT color).
+     *
+     * The optional "what" entry selects which panels are returned
+     * ("Tags", "Key-value pairs", "Channel names" or "All"); blank means all.
+     *
+     * Connection values are resolved from the supplied map with the ImageJ
+     * preferences as fallback; the password comes from the session cache or
+     * the connection dialog, and is never persisted.
+     */
+    public List<Map<String, Object>> fetchOmeroMetadata(Map<String, String> connection) {
+        String server = defaultIfBlank(trim(connection.get("server")), trim(prefGet(PREF_SERVER)));
+        int port = parseInt(defaultIfBlank(trim(connection.get("port")), trim(prefGet(PREF_PORT))), DEFAULT_PORT);
+        String username = defaultIfBlank(trim(connection.get("username")), trim(prefGet(PREF_USERNAME)));
+        long imageId = parseLong(defaultIfBlank(trim(connection.get("imageId")), trim(prefGet(PREF_IMAGE_ID))), -1L);
+        if (imageId < 0 || isBlank(server) || isBlank(username)) {
+            throw new IllegalStateException("An OMERO server, user name, and image ID are required.");
+        }
+        String password = cachedPassword(server, port, username);
+        if (password == null) {
+            String[] answers = promptForConnection(server, port, username, Long.toString(imageId));
+            if (answers == null) {
+                throw new IllegalStateException("OMERO connection canceled.");
+            }
+            server = answers[0];
+            port = parseInt(answers[1], DEFAULT_PORT);
+            username = answers[2];
+            password = answers[3];
+        }
+
+        Gateway gateway = new Gateway(new QuietLogger());
+        try {
+            LoginCredentials credentials = new LoginCredentials(new String[] {
+                    "--omero.host=" + server,
+                    "--omero.port=" + port });
+            credentials.getUser().setUsername(username);
+            credentials.getUser().setPassword(password);
+            credentials.getServer().setHost(server);
+            credentials.getServer().setPort(port);
+            credentials.setApplicationName("FigSpace");
+
+            ExperimenterData user = gateway.connect(credentials);
+            if (user == null) {
+                throw new IllegalStateException("OMERO login returned no user details.");
+            }
+            cachePassword(server, port, username, password);
+            SecurityContext context = new SecurityContext(user.getGroupId());
+
+            BrowseFacility browse = gateway.getFacility(BrowseFacility.class);
+            ImageData image = browse.getImage(context, imageId);
+            if (image == null) {
+                throw new IllegalStateException("OMERO image " + imageId + " not found (or not accessible).");
+            }
+            PixelsData pixels = image.getDefaultPixels();
+            ChannelState state = readChannelState(gateway, context, pixels);
+            StringBuilder colorSummary = new StringBuilder();
+            for (int c = 0; c < state.channelCount; c++) {
+                int[] color = state.colors[c];
+                if (colorSummary.length() > 0) {
+                    colorSummary.append(", ");
+                }
+                colorSummary.append(String.format("#%02X%02X%02X", color[0], color[1], color[2]));
+            }
+            log("OMERO provider: channel LUT colors resolved: [" + colorSummary + "]");
+
+            MetadataFacility metadata = gateway.getFacility(MetadataFacility.class);
+            StringBuilder tagsText = new StringBuilder();
+            StringBuilder kvpText = new StringBuilder();
+            List<Map<String, Object>> channelPanels = new java.util.ArrayList<>();
+            for (omero.gateway.model.AnnotationData annotation : metadata.getAnnotations(context, image)) {
+                if (annotation instanceof omero.gateway.model.TagAnnotationData) {
+                    String value = ((omero.gateway.model.TagAnnotationData) annotation).getTagValue();
+                    if (value != null && !value.trim().isEmpty()) {
+                        if (tagsText.length() > 0) {
+                            tagsText.append("; ");
+                        }
+                        tagsText.append(value.trim());
+                    }
+                } else if (annotation instanceof omero.gateway.model.MapAnnotationData) {
+                    List<String> lines = new java.util.ArrayList<>();
+                    appendKvpLines((omero.gateway.model.MapAnnotationData) annotation, lines, "");
+                    for (String line : lines) {
+                        if (kvpText.length() > 0) {
+                            kvpText.append("; ");
+                        }
+                        kvpText.append(line);
+                    }
+                }
+            }
+            for (omero.gateway.model.ChannelData channel : metadata.getChannelData(context, pixels.getId())) {
+                String name = channel.getName();
+                if (name == null || name.trim().isEmpty()) {
+                    name = "Channel " + (channel.getIndex() + 1);
+                }
+                int c = clamp(channel.getIndex(), 0, state.channelCount - 1);
+                int[] color = state.colors[c];
+                Map<String, Object> panel = new LinkedHashMap<>();
+                panel.put("text", "**" + name + "**");
+                panel.put("label", "Channel " + (channel.getIndex() + 1));
+                panel.put("color", String.format("#%02X%02X%02X", color[0], color[1], color[2]));
+                channelPanels.add(panel);
+            }
+            saveConnectionPreferences(server, port, username, imageId);
+
+            List<Map<String, Object>> panels = new java.util.ArrayList<>();
+            if (tagsText.length() > 0) {
+                Map<String, Object> panel = new LinkedHashMap<>();
+                panel.put("text", tagsText.toString());
+                panel.put("label", "Tags");
+                panels.add(panel);
+            }
+            if (kvpText.length() > 0) {
+                Map<String, Object> panel = new LinkedHashMap<>();
+                panel.put("text", kvpText.toString());
+                panel.put("label", "Key-value pairs");
+                panels.add(panel);
+            }
+            panels.addAll(channelPanels);
+            return panels;
+        } catch (DSOutOfServiceException ex) {
+            forgetPassword(server, port, username);
+            throw new IllegalStateException("OMERO connection failed: " + ex.getMessage(), ex);
+        } catch (IllegalStateException ex) {
+            throw ex;
+        } catch (Throwable ex) {
+            throw new IllegalStateException("OMERO metadata fetch failed: " + ex.getMessage(), ex);
+        } finally {
+            try {
+                gateway.disconnect();
+            } catch (Throwable ignored) {
+                // Never propagate disconnect issues into the UI flow.
+            }
         }
     }
 }

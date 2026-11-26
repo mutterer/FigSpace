@@ -54,10 +54,10 @@ public class OmeroProviderOfflineTest {
             System.exit(1);
         }
 
-        // 3. Connection values must NOT be baked into the code: the defaults
-        //    are blank and the remembered values live in the ImageJ
-        //    preferences. The password must never be a panel property because
-        //    panel properties are persisted inside the figure file.
+        // 3. The connection property defaults must mirror the ImageJ
+        //    preferences (remembered values) rather than baked-in constants.
+        //    The password must never be a panel property because panel
+        //    properties are persisted inside the figure file.
         String typeName = (String) providerType.getMethod("getTypeName").invoke(provider);
         System.out.println("type name: " + typeName);
         if (!"OMERO".equals(typeName)) {
@@ -78,6 +78,22 @@ public class OmeroProviderOfflineTest {
             }
         }
         if (properties.size() != 6) {
+            failures++;
+        }
+        boolean defaultsTrackPrefs;
+        try {
+            Class<?> prefsClass = Class.forName("ij.Prefs");
+            java.lang.reflect.Method prefsGet = prefsClass.getMethod("get", String.class, String.class);
+            defaultsTrackPrefs =
+                    defaults.get("server").equals(prefsGet.invoke(null, "figspace.omero.server", ""))
+                    && defaults.get("username").equals(prefsGet.invoke(null, "figspace.omero.username", ""))
+                    && defaults.get("imageId").equals(prefsGet.invoke(null, "figspace.omero.imageId", ""));
+        } catch (Throwable prefsUnavailable) {
+            System.out.println("SKIP: ImageJ preferences not on the classpath.");
+            defaultsTrackPrefs = true;
+        }
+        System.out.println("property defaults track the ImageJ preferences: " + defaultsTrackPrefs);
+        if (!defaultsTrackPrefs) {
             failures++;
         }
         boolean noBakedInConnection = "".equals(defaults.get("server"))

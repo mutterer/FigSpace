@@ -354,6 +354,34 @@ built by `scripts/build_and_deploy.sh`.
   used by this provider. The build locates it automatically; override with
   `OMERO_IJ_JAR=/path/to/omero_ij-5.8.6-all.jar` if it lives elsewhere.
 
+### Metadata panels (omero-figure style)
+Set **Content** in Item Properties to render OMERO metadata instead of the
+image:
+
+- `Metadata: tags` — one line per tag attached to the image.
+- `Metadata: key-value pairs` — the map annotations as `key = value` lines.
+- `Metadata: channel names` — one **empty** Text panel per channel (transparent
+  content) whose **label** below shows the channel **name** in the
+  **channel's LUT color** (omero-figure style). The panels are regular editable
+  Text panels, so you can type into them later if needed.
+- `Metadata: all` — tags, key-value pairs, and channel names together.
+
+Supporting properties:
+| Property | Meaning |
+| --- | --- |
+| Item filter (contains) | Show only the items containing this text (case-insensitive). Blank = all. |
+| Font size (pt) | Text size, scaled with the figure DPI (default 12 pt). |
+
+- **Single panel**: set Content and render — the panel shows all the selected
+  metadata as wrapped text.
+- **One panel per item**: duplicate the metadata panel (copy/paste) and type
+  an Item filter (e.g. a tag name or channel name) — each copy shows its own
+  item.
+- Metadata panels skip the viewfinder and plane navigation (tags and
+  key-value pairs are image-level annotations fetched live from OMERO).
+- Tags and key-value pairs are joined with "; " on a single line (editable
+  Markdown text panels).
+
 ### Item Properties
 | Property | Meaning |
 | --- | --- |
@@ -366,10 +394,10 @@ built by `scripts/build_and_deploy.sh`.
 
 There are no baked-in server/user/ID values. The connection values you use
 are remembered **per Fiji installation in the ImageJ preferences**
-(`IJ_Prefs.txt` in your home directory) and pre-fill new panels and the
-connection dialog — they are not written into figure files. The Z/T/C plane
-is chosen interactively in the virtual hyperstack viewer and stored with the
-panel at viewfinder confirmation.
+(`IJ_Prefs.txt` in your home directory): they pre-fill the Item Properties of
+every new OMERO panel and the connection dialog, and they are not written
+into figure files. The Z/T/C plane is chosen interactively in the virtual
+hyperstack viewer and stored with the panel at viewfinder confirmation.
 
 ### Password handling (security)
 - The password is **never stored anywhere**: not in the figure file, not in

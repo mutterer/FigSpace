@@ -51,6 +51,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.lang.reflect.Method;
 import java.util.Locale;
 import java.util.Map;
 import java.util.ServiceLoader;
@@ -1296,6 +1297,17 @@ public class Fig_Space_ implements PlugIn {
                     canvas.clearSourceRegionOverlay(snapshot.selectedItemId));
             sourceRegionMenu.add(clearSourceRegionItem);
             menu.add(sourceRegionMenu);
+            if (OMERO_PANEL_TYPE.equalsIgnoreCase(snapshot.typeName == null ? "" : snapshot.typeName.trim())) {
+                JMenu omeroMetadataMenu = new JMenu("Import OMERO metadata");
+                String[] metadataActions = { "Tags", "Key-value pairs", "Channel names", "All" };
+                for (String what : metadataActions) {
+                    JMenuItem metadataItem = new JMenuItem(what + " as text panel"
+                            + ("Channel names".equals(what) ? "s" : ""));
+                    metadataItem.addActionListener(e -> importOmeroMetadata(snapshot, what));
+                    omeroMetadataMenu.add(metadataItem);
+                }
+                menu.add(omeroMetadataMenu);
+            }
             JMenu panelGeometryMenu = new JMenu("Panel Geometry");
             JMenuItem copySizeItem = new JMenuItem("Copy Size");
             copySizeItem.addActionListener(e -> canvas.copyPanelGeometry(snapshot.selectedItemId, true, true));
@@ -1429,6 +1441,96 @@ public class Fig_Space_ implements PlugIn {
                 }
             }
             canvas.restoreFigurePanelSelection(selectedIds, sourcePanelId);
+        }
+
+        /**
+         * Imports OMERO metadata (tags, key-value pairs, channel names) of the
+         * panel's image as editable FigSpace Text panels placed next to it.
+         * The metadata is fetched by the OMERO provider through reflection (the
+         * provider lives in an external source tree compiled after this class).
+         */
+        @SuppressWarnings("unchecked")
+        private void importOmeroMetadata(FigurePanelSnapshot snapshot, String what) {
+            FigureContentProvider provider = contentProviders.get(snapshot.typeName);
+            if (provider == null) {
+                return;
+            }
+            Map<String, String> connection = new LinkedHashMap<>();
+            if (snapshot.customProperties != null) {
+                for (String key : new String[] { "server", "port", "username", "imageId" }) {
+                    String value = snapshot.customProperties.get(key);
+                    if (value != null) {
+                        connection.put(key, value);
+                    }
+                }
+            }
+            List<?> descriptors;
+            try {
+                Method fetch = provider.getClass().getMethod("fetchOmeroMetadata", java.util.Map.class);
+                descriptors = (List<?>) fetch.invoke(provider, connection);
+            } catch (java.lang.reflect.InvocationTargetException ex) {
+                Throwable cause = ex.getCause();
+                String message = cause == null ? ex.getMessage() : cause.getMessage();
+                ij.IJ.log("Fig_Space: OMERO metadata import failed: " + message);
+                JOptionPane.showMessageDialog(this, "OMERO metadata import failed:\n" + message,
+                        "OMERO metadata", JOptionPane.ERROR_MESSAGE);
+                return;
+            } catch (Throwable ex) {
+                ij.IJ.log("Fig_Space: OMERO metadata import failed: " + ex);
+                return;
+            }
+            if (descriptors == null || descriptors.isEmpty()) {
+                JOptionPane.showMessageDialog(this, "No metadata of this kind found for the image.",
+                        "OMERO metadata", JOptionPane.INFORMATION_MESSAGE);
+                return;
+            }
+            double gapMm = 1.0;
+            double xMm = snapshot.xMm + snapshot.widthMm + gapMm;
+            double yMm = snapshot.yMm;
+            for (Object descriptorObject : descriptors) {
+                if (!(descriptorObject instanceof java.util.Map)) {
+                    continue;
+                }
+                java.util.Map<?, ?> descriptor = (java.util.Map<?, ?>) descriptorObject;
+                Object text = descriptor.get("text");
+                if (text == null || String.valueOf(text).trim().isEmpty()) {
+                    continue;
+                }
+                if ("omero-channel".equals(descriptor.get("kind"))) {
+                    // Channel name panel: an EMPTY Text panel (transparent
+                    // content) with the channel name as its colored label.
+                    String label = descriptor.get("label") == null
+                            ? null : String.valueOf(descriptor.get("label"));
+                    String color = descriptor.get("color") == null
+                            ? null : String.valueOf(descriptor.get("color"));
+                    addTextPanel(xMm, yMm, snapshot.widthMm, snapshot.heightMm, "", false);
+                    FigurePanelSnapshot createdSnapshot = canvas.getSelectedFigurePanelSnapshot();
+                    if (createdSnapshot != null) {
+                        canvas.setPanelLabelTextAndColor(createdSnapshot.selectedItemId, label, color);
+                    }
+                } else {
+                    // Editable Text panel.
+                    Fig_Space_.addText(xMm, yMm, String.valueOf(text));
+                    Object label = descriptor.get("label");
+                    Object color = descriptor.get("color");
+                    if (label != null || color != null) {
+                        FigurePanelSnapshot createdSnapshot = canvas.getSelectedFigurePanelSnapshot();
+                        if (createdSnapshot != null) {
+                            canvas.setPanelLabelTextAndColor(createdSnapshot.selectedItemId,
+                                    label == null ? null : String.valueOf(label),
+                                    color == null ? null : String.valueOf(color));
+                        }
+                    }
+                }
+                // Space the created panels by their own height.
+                FigurePanelSnapshot createdSnapshot = canvas.getSelectedFigurePanelSnapshot();
+                if (createdSnapshot != null) {
+                    yMm = createdSnapshot.yMm + createdSnapshot.heightMm + gapMm;
+                } else {
+                    yMm += snapshot.heightMm + gapMm;
+                }
+            }
+            canvas.restoreFigurePanelSelection(canvas.getSelectedFigurePanelIds(), snapshot.selectedItemId);
         }
 
         private void openAboutPanelTab(FigurePanelSnapshot snapshot) {
@@ -8091,6 +8193,29 @@ public class Fig_Space_ implements PlugIn {
                     && getPanelSourceRegion(panelItemId) != null;
         }
 
+        /** Sets the label text and/or color of a panel (used by metadata import). */
+        void setPanelLabelTextAndColor(int panelItemId, String labelText, String colorHex) {
+            FigurePanelItem panel = findFigurePanelByItemId(panelItemId);
+            if (panel == null) {
+                return;
+            }
+            if (labelText != null && !labelText.trim().isEmpty()) {
+                panel.labelText = labelText.trim();
+            }
+            if (colorHex != null && !colorHex.trim().isEmpty()) {
+                panel.labelColorHex = colorHex.trim();
+            }
+            notifySelectionChanged();
+            repaint();
+        }
+
+        /** Adds/replaces custom properties on the currently selected panel. */
+        void setSelectedPanelCustomProperties(java.util.Map<String, String> properties) {
+            if (selectedFigurePanel == null || properties == null) {
+                return;
+            }
+            selectedFigurePanel.customProperties.putAll(properties);
+        }
         private double[][] parseSourceRectCoords(String raw) {
             if (raw == null || raw.trim().isEmpty()) {
                 return null;
