@@ -1456,7 +1456,6 @@ public class Fig_Space_ implements PlugIn {
                 return;
             }
             Map<String, String> connection = new LinkedHashMap<>();
-            connection.put("what", what);
             if (snapshot.customProperties != null) {
                 for (String key : new String[] { "server", "port", "username", "imageId" }) {
                     String value = snapshot.customProperties.get(key);
@@ -1465,6 +1464,7 @@ public class Fig_Space_ implements PlugIn {
                     }
                 }
             }
+            connection.put("what", what);
             List<?> descriptors;
             try {
                 Method fetch = provider.getClass().getMethod("fetchOmeroMetadata", java.util.Map.class);

@@ -271,6 +271,23 @@ public class OmeroContentProvider implements FigureContentProvider {
             }
 
             DataSource metadata = buildMetadata(pixels, state, input, outcome, channelsMode, pixelWidth, pixelUnit);
+            // Effective calibration of the RENDERED view: the crop rectangle
+            // (or the full source width) is scaled into the panel render, so
+            // the micrometres per rendered pixel differ from the source image.
+            // The scale bar uses this calibration and must reflect the zoom.
+            double sourceSpanPx = pixels.getSizeX();
+            if (outcome.xCoords != null && outcome.yCoords != null) {
+                double cropWidth = Math.hypot(
+                        outcome.xCoords[3] - outcome.xCoords[0],
+                        outcome.yCoords[3] - outcome.yCoords[0]);
+                if (Double.isFinite(cropWidth) && cropWidth > 1e-9) {
+                    sourceSpanPx = cropWidth;
+                }
+            }
+            double effectivePixelWidth = pixelWidth * sourceSpanPx / Math.max(1, targetWidthPx);
+            if (Double.isFinite(effectivePixelWidth) && effectivePixelWidth > 0.0) {
+                metadata.setPixelCalibration(effectivePixelWidth, pixelUnit);
+            }
             String datasource = "datasource:omero://" + server + ":" + port + "/image=" + imageId;
             // Remember the working connection in the ImageJ preferences (never
             // the password) so future panels and sessions start pre-filled.
