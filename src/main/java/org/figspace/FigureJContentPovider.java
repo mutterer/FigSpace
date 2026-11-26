@@ -550,16 +550,14 @@ public class FigureJContentPovider implements FigureContentProvider, PlugIn {
     SelectionGeometry waitForViewfinderSelection(ImagePlus imp, ImageProcessor processor, int targetWidthPx,
             int targetHeightPx, String initialSourceRectCoords, boolean headless) {
         if (headless) {
-            synchronized (ViewFinder.class) {
-                ViewFinder viewFinder = new ViewFinder(targetWidthPx, targetHeightPx, true);
-                viewFinder.init(imp);
-                double[][] restoredCoords = parseSourceRectCoords(initialSourceRectCoords, processor);
-                if (restoredCoords != null) {
-                    restoredCoords = fitViewFinderCoordsToAspect(restoredCoords, targetWidthPx, targetHeightPx);
-                    viewFinder.setCoords(restoredCoords[0], restoredCoords[1]);
-                }
-                return geometryFromViewFinder(viewFinder, processor);
+            ViewFinder viewFinder = new ViewFinder(targetWidthPx, targetHeightPx, true);
+            viewFinder.init(imp);
+            double[][] restoredCoords = parseSourceRectCoords(initialSourceRectCoords, processor);
+            if (restoredCoords != null) {
+                restoredCoords = fitViewFinderCoordsToAspect(restoredCoords, targetWidthPx, targetHeightPx);
+                viewFinder.setCoords(restoredCoords[0], restoredCoords[1]);
             }
+            return geometryFromViewFinder(viewFinder, processor);
         }
 
         if (imp.getWindow() == null) {

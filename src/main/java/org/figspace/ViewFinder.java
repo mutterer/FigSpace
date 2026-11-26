@@ -60,8 +60,8 @@ public class ViewFinder extends PlugInTool {
 	private double cx, cy, xp, yp;
 
 	// current ROI edge coordinates
-	private static double[] xVals = new double[4];
-	private static double[] yVals = new double[4];
+	private double[] xVals = new double[4];
+	private double[] yVals = new double[4];
 	// 0-------3 edge indices
 	// | |
 	// 1-------2
@@ -365,7 +365,7 @@ public class ViewFinder extends PlugInTool {
 
 		}
 	}
-	public static void toRoiManager() {
+	public void toRoiManager() {
 		
 		// create ROI and its layout
 		Roi r = new RotatedRectRoi( (xVals[0]+xVals[1])/2,(yVals[0]+yVals[1])/2, 
