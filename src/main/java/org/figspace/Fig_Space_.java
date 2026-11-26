@@ -1456,6 +1456,7 @@ public class Fig_Space_ implements PlugIn {
                 return;
             }
             Map<String, String> connection = new LinkedHashMap<>();
+            connection.put("what", what);
             if (snapshot.customProperties != null) {
                 for (String key : new String[] { "server", "port", "username", "imageId" }) {
                     String value = snapshot.customProperties.get(key);

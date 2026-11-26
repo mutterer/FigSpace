@@ -1337,6 +1337,11 @@ public class OmeroContentProvider implements FigureContentProvider {
             password = answers[3];
         }
 
+        String what = trim(connection.get("what"));
+        boolean wantTags = what.isEmpty() || "All".equals(what) || "Tags".equals(what);
+        boolean wantKvp = what.isEmpty() || "All".equals(what) || "Key-value pairs".equals(what);
+        boolean wantChannels = what.isEmpty() || "All".equals(what) || "Channel names".equals(what);
+
         Gateway gateway = new Gateway(new QuietLogger());
         try {
             LoginCredentials credentials = new LoginCredentials(new String[] {
@@ -1404,27 +1409,29 @@ public class OmeroContentProvider implements FigureContentProvider {
                 int c = clamp(channel.getIndex(), 0, state.channelCount - 1);
                 int[] color = state.colors[c];
                 Map<String, Object> panel = new LinkedHashMap<>();
-                panel.put("text", "**" + name + "**");
-                panel.put("label", "Channel " + (channel.getIndex() + 1));
+                panel.put("text", "Channel " + (channel.getIndex() + 1));
+                panel.put("label", name);
                 panel.put("color", String.format("#%02X%02X%02X", color[0], color[1], color[2]));
                 channelPanels.add(panel);
             }
             saveConnectionPreferences(server, port, username, imageId);
 
             List<Map<String, Object>> panels = new java.util.ArrayList<>();
-            if (tagsText.length() > 0) {
+            if (wantTags && tagsText.length() > 0) {
                 Map<String, Object> panel = new LinkedHashMap<>();
                 panel.put("text", tagsText.toString());
                 panel.put("label", "Tags");
                 panels.add(panel);
             }
-            if (kvpText.length() > 0) {
+            if (wantKvp && kvpText.length() > 0) {
                 Map<String, Object> panel = new LinkedHashMap<>();
                 panel.put("text", kvpText.toString());
                 panel.put("label", "Key-value pairs");
                 panels.add(panel);
             }
-            panels.addAll(channelPanels);
+            if (wantChannels) {
+                panels.addAll(channelPanels);
+            }
             return panels;
         } catch (DSOutOfServiceException ex) {
             forgetPassword(server, port, username);
