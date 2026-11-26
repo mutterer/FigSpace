@@ -268,6 +268,7 @@ You can add your own panel content source by implementing a `FigureContentProvid
 - Example project locations in this repository:
   - `src/main/resources/META-INF/services/org.figspace.FigureContentProvider`
   - `src/external-providers/napari/resources/META-INF/services/org.figspace.FigureContentProvider`
+  - `src/external-providers/omero/resources/META-INF/services/org.figspace.FigureContentProvider`
   - `src/external-providers/sine-wave/resources/META-INF/services/org.figspace.FigureContentProvider`
   - `src/external-providers/vizarr/resources/META-INF/services/org.figspace.FigureContentProvider`
 
@@ -276,6 +277,9 @@ The external provider examples are organized as independent source trees:
 ```text
 src/external-providers/
 ├── napari/
+│   ├── java/
+│   └── resources/
+├── omero/
 │   ├── java/
 │   └── resources/
 ├── sine-wave/
@@ -300,3 +304,147 @@ src/external-providers/
 - Return deterministic output for identical inputs.
 - Validate inputs and fail gracefully (avoid throwing uncaught exceptions into UI flow).
 - Preserve backward compatibility for serialized custom property keys where possible.
+
+## OMERO provider (proof of concept)
+
+The `OMERO` panel type loads panel content directly from an OMERO server at
+render time. It is a separate provider jar (`Fig_Space_OmeroProvider.jar`)
+built by `scripts/build_and_deploy.sh`.
+
+### What works
+- **Load**: renders the OMERO image into the panel at the panel's resolution,
+  compositing the active channels with the LUTs and display windows from the
+  image's saved rendering settings on the server.
+- **Virtual hyperstack viewer**: an interactive render (Render button or
+  double-click) opens the image in Fiji as a **virtual hyperstack** — every
+  channel, Z slice, and time point is fetched from OMERO on demand while you
+  browse with the sliders. The image opens as a composite with all channels
+  visible, LUTs and display windows from the server rendering settings. The
+  channel slider does not change the composite display; use the **Channels
+  window** (Image > Color > Channels Tool…) to switch composite/color mode or
+  toggle channels, and the B&C dialog to adjust per-channel min/max and LUTs —
+  everything you set there is captured into the panel on confirmation.
+- **Viewfinder**: the FigureJ viewfinder (rotatable rectangle, double-click
+  inside to confirm) is reused for OMERO panels. Confirming uses the plane
+  you are currently looking at (Z/T/C) and captures the adjusted display
+  state into the panel.
+- **Split channels** (panel right-click): creates one panel per active
+  channel, re-rendered from OMERO with that channel's LUT and display window
+  at the stored Z/T.
+- **Copy/paste display settings and LUTs** (panel right-click): OMERO panels
+  report their channel count, LUT tables, and per-channel display windows, so
+  these can be copied from an OMERO panel — or from a FigureJ panel — and
+  pasted onto other panels with a matching channel count.
+- **Link / unlink** (panel right-click): OMERO panels participate in the
+  FigureJ link groups. A viewfinder confirmation on one linked panel
+  propagates the crop rectangle **and the plane selection (Z/T) plus the
+  display state (LUTs + windows)** to the other linked OMERO panels, which
+  re-render headlessly — channel visibility stays per panel, so
+  split-channel members keep rendering their own channel.
+- **Scale bar**: OMERO panels support the canvas scale bar (and its per-panel
+  drag placement), calibrated from the OMERO physical pixel size when the
+  image carries one.
+- **Crop persistence**: after a viewfinder render, the source rectangle and
+  plane selection are stored with the panel; re-renders (paste settings,
+  split, duplicate, linked views) crop fresh OMERO data at the stored plane.
+
+### Requirements
+- The **OMERO.imagej** plugin must be installed in Fiji (a jar named
+  `omero_ij-*-all.jar` in `Fiji/plugins`). It bundles the OMERO Java gateway
+  used by this provider. The build locates it automatically; override with
+  `OMERO_IJ_JAR=/path/to/omero_ij-5.8.6-all.jar` if it lives elsewhere.
+
+### Metadata panels (omero-figure style)
+Set **Content** in Item Properties to render OMERO metadata instead of the
+image:
+
+- `Metadata: tags` — one line per tag attached to the image.
+- `Metadata: key-value pairs` — the map annotations as `key = value` lines.
+- `Metadata: channel names` — one **empty** Text panel per channel (transparent
+  content) whose **label** below shows the channel **name** in the
+  **channel's LUT color** (omero-figure style). The panels are regular editable
+  Text panels, so you can type into them later if needed.
+- `Metadata: all` — tags, key-value pairs, and channel names together.
+
+Supporting properties:
+| Property | Meaning |
+| --- | --- |
+| Item filter (contains) | Show only the items containing this text (case-insensitive). Blank = all. |
+| Font size (pt) | Text size, scaled with the figure DPI (default 12 pt). |
+
+- **Single panel**: set Content and render — the panel shows all the selected
+  metadata as wrapped text.
+- **One panel per item**: duplicate the metadata panel (copy/paste) and type
+  an Item filter (e.g. a tag name or channel name) — each copy shows its own
+  item.
+- Metadata panels skip the viewfinder and plane navigation (tags and
+  key-value pairs are image-level annotations fetched live from OMERO).
+- Tags and key-value pairs are joined with "; " on a single line (editable
+  Markdown text panels).
+
+### Item Properties
+| Property | Meaning |
+| --- | --- |
+| OMERO server | Host name (e.g. `omero-server.epfl.ch`). |
+| Port | OMERO port (default `4064`). |
+| User name | OMERO user name. |
+| Image ID | Numeric OMERO image ID. |
+| Mode | `Channels (rendering settings)` composites the active channels with their LUTs and display windows. `Single plane (grayscale)` renders the selected channel without LUTs. |
+| Scalebar | Scale bar length; empty hides it. Calibrated with the image's physical pixel size when available. |
+
+There are no baked-in server/user/ID values. The connection values you use
+are remembered **per Fiji installation in the ImageJ preferences**
+(`IJ_Prefs.txt` in your home directory): they pre-fill the Item Properties of
+every new OMERO panel and the connection dialog, and they are not written
+into figure files. The Z/T/C plane is chosen interactively in the virtual
+hyperstack viewer and stored with the panel at viewfinder confirmation.
+
+### Password handling (security)
+- The password is **never stored anywhere**: not in the figure file, not in
+  the ImageJ preferences, not on disk, and never written to the log.
+- It is entered once per Fiji session through a dialog with a masked
+  `JPasswordField`, then kept **in memory only** (a private, in-process map
+  keyed by server/port/user) so you do not have to retype it for every panel.
+- It is handed to the OMERO Java gateway in memory only, to open the session.
+- It is dropped as soon as the server rejects it (the next render asks
+  again), and disappears when Fiji exits.
+- Sharing or archiving figure files is therefore safe; whoever restarts Fiji
+  needs the password again.
+
+### Connection-dialog behavior
+When a panel is rendered and the password is not yet known for this Fiji
+session, a small connection dialog asks for it (server, port, user name and
+image ID are prefilled from the panel or the remembered preferences). On
+success the connection values are saved to the ImageJ preferences and reused
+by future panels, sessions, and the login dialog.
+
+Notes and limitations:
+- The virtual hyperstack fetches planes on demand while the viewfinder window
+  is open; very large planes take a moment to arrive on first visit.
+- Pasted LUTs are applied by FigSpace's Base64 LUT-table convention; OMERO
+  lookup-table names configured on the server are approximated by their
+  channel colors.
+- Copying LUTs from an OMERO panel requires Channels mode (single plane mode
+  stores no LUTs).
+
+The rendered view is stretched to fill the panel rectangle, like the Active
+Image provider. The panel datasource is recorded as
+`omero://<host>:<port>/image=<id>`.
+
+### OMERO.imagej vs ImageJ-OMERO
+Two official ImageJ/OMERO integrations exist:
+
+- **OMERO.imagej** (`omero_ij`, used by this POC): ImageJ1-based, maintained by
+  the OMERO team, no update site. It bundles the OMERO Java gateway, so a
+  provider only needs the single `omero_ij-*-all.jar` dependency, and its
+  gateway API (`omero.gateway.*`) is a small synchronous client API.
+- **ImageJ-OMERO** (`net.imagej:imagej-omero`): ImageJ2-based, maintained by the
+  ImageJ team, distributed through the `OMERO-5.x` update sites. It downloads
+  complete 5-D images as ImgLib2 `Dataset`s with pixels loaded on demand and
+  supports ROI/table transfer. It is the better long-term foundation (lazy
+  access to large 5-D data, update-site distribution) but requires installing
+  the OMERO update site plus its Ice/OMERO dependencies in Fiji.
+
+If the POC proves useful, migrating the provider to ImageJ-OMERO (or using the
+OMERO.gateway thumbnail service through the update site) is the suggested
+follow-up.

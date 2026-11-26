@@ -468,7 +468,9 @@ public class FigureJContentPovider implements FigureContentProvider, PlugIn {
         return "(width:" + IJ.d2s(width, 2) + " , height:" + IJ.d2s(height, 2) + ")";
     }
 
-    private String getActiveChannels(ImagePlus imp) {
+    // Package-private: reused by sibling providers in this package (e.g. the
+    // OMERO provider) so they share the same viewfinder behavior.
+    String getActiveChannels(ImagePlus imp) {
         if (!imp.isComposite()) {
             return "";
         }
@@ -491,7 +493,8 @@ public class FigureJContentPovider implements FigureContentProvider, PlugIn {
         }
     }
 
-    private void captureCompositeDisplayState(ImagePlus imp, DataSource metadata) {
+    // Package-private: reused by sibling providers in this package.
+    void captureCompositeDisplayState(ImagePlus imp, DataSource metadata) {
         if (!(imp instanceof CompositeImage) || metadata == null) {
             return;
         }
@@ -543,7 +546,8 @@ public class FigureJContentPovider implements FigureContentProvider, PlugIn {
         return null;
     }
 
-    private SelectionGeometry waitForViewfinderSelection(ImagePlus imp, ImageProcessor processor, int targetWidthPx,
+    // Package-private: reused by sibling providers in this package.
+    SelectionGeometry waitForViewfinderSelection(ImagePlus imp, ImageProcessor processor, int targetWidthPx,
             int targetHeightPx, String initialSourceRectCoords, boolean headless) {
         if (headless) {
             synchronized (ViewFinder.class) {
@@ -899,7 +903,8 @@ public class FigureJContentPovider implements FigureContentProvider, PlugIn {
         }
     }
 
-    private BufferedImage captureDisplayedImage(ImagePlus imp) {
+    // Package-private: reused by sibling providers in this package.
+    BufferedImage captureDisplayedImage(ImagePlus imp) {
         imp.updateImage();
         Image displayed = imp.getImage();
         int width = Math.max(1, imp.getWidth());
@@ -911,7 +916,8 @@ public class FigureJContentPovider implements FigureContentProvider, PlugIn {
         return copy;
     }
 
-    private BufferedImage transformUsingViewFinderAffine(
+    // Package-private: reused by sibling providers in this package.
+    BufferedImage transformUsingViewFinderAffine(
             BufferedImage sourceImage,
             SelectionGeometry selection,
             int panelW,
@@ -1066,7 +1072,8 @@ public class FigureJContentPovider implements FigureContentProvider, PlugIn {
         return parsed;
     }
 
-    private String formatSourceRectCoords(SelectionGeometry selection) {
+    // Package-private: reused by sibling providers in this package.
+    String formatSourceRectCoords(SelectionGeometry selection) {
         if (selection == null || selection.xVals == null || selection.yVals == null
                 || selection.xVals.length < 4 || selection.yVals.length < 4) {
             return "";
@@ -1084,7 +1091,8 @@ public class FigureJContentPovider implements FigureContentProvider, PlugIn {
         return sb.toString();
     }
 
-    private double[][] parseSourceRectCoords(String raw, ImageProcessor processor) {
+    // Package-private: reused by sibling providers in this package.
+    double[][] parseSourceRectCoords(String raw, ImageProcessor processor) {
         if (raw == null || raw.trim().isEmpty() || processor == null) {
             return null;
         }
@@ -1282,12 +1290,13 @@ public class FigureJContentPovider implements FigureContentProvider, PlugIn {
         }
     }
 
-    private static final class SelectionGeometry {
-        private final double[] xVals;
-        private final double[] yVals;
-        private final Rectangle bounds;
+    // Package-private: reused by sibling providers in this package.
+    static final class SelectionGeometry {
+        final double[] xVals;
+        final double[] yVals;
+        final Rectangle bounds;
 
-        private SelectionGeometry(double[] xVals, double[] yVals, Rectangle bounds) {
+        SelectionGeometry(double[] xVals, double[] yVals, Rectangle bounds) {
             this.xVals = xVals;
             this.yVals = yVals;
             this.bounds = bounds;

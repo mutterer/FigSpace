@@ -33,6 +33,10 @@ THREEDSCRIPT_PROVIDER_SRC_DIR="${THREEDSCRIPT_PROVIDER_SRC_DIR:-$PROJECT_DIR/src
 THREEDSCRIPT_PROVIDER_RES_DIR="${THREEDSCRIPT_PROVIDER_RES_DIR:-$PROJECT_DIR/src/external-providers/3dscript-interactive/resources}"
 THREEDSCRIPT_PROVIDER_CLASSES_DIR="${THREEDSCRIPT_PROVIDER_CLASSES_DIR:-$PROJECT_DIR/target/3dscript-interactive-provider-classes}"
 THREEDSCRIPT_PROVIDER_JAR_NAME="${THREEDSCRIPT_PROVIDER_JAR_NAME:-Fig_Space_3DScriptInteractiveProvider.jar}"
+OMERO_PROVIDER_SRC_DIR="${OMERO_PROVIDER_SRC_DIR:-$PROJECT_DIR/src/external-providers/omero/java}"
+OMERO_PROVIDER_RES_DIR="${OMERO_PROVIDER_RES_DIR:-$PROJECT_DIR/src/external-providers/omero/resources}"
+OMERO_PROVIDER_CLASSES_DIR="${OMERO_PROVIDER_CLASSES_DIR:-$PROJECT_DIR/target/omero-provider-classes}"
+OMERO_PROVIDER_JAR_NAME="${OMERO_PROVIDER_JAR_NAME:-Fig_Space_OmeroProvider.jar}"
 IMAGEJ_PLUGINS_DIR="${IMAGEJ_PLUGINS_DIR:-$HOME/ImageJ/plugins}"
 FIJI_DIR="$(cd "$IMAGEJ_PLUGINS_DIR/.." 2>/dev/null && pwd || true)"
 FIJI_JARS_DIR="${FIJI_JARS_DIR:-${FIJI_DIR:+$FIJI_DIR/jars}}"
@@ -379,11 +383,9 @@ if [[ -d "$BVB_PROVIDER_SRC_DIR" ]] \
     bvb_jar="$(find "$bvb_fiji_dir/jars" -maxdepth 1 -type f -name 'bigvolumebrowser-*.jar' 2>/dev/null | sort -V | tail -n 1)"
   fi
   if [[ -z "$bvb_jar" || ! -f "$bvb_jar" ]]; then
-    echo "ERROR: BigVolumeBrowser jar not found under $bvb_fiji_dir/jars." >&2
-    echo "Install the BigVolumeBrowser Fiji update site or set BVB_JAR." >&2
-    exit 1
-  fi
-
+    echo "Skipping BigVolumeBrowser provider: no BigVolumeBrowser jar found under $bvb_fiji_dir/jars." >&2
+    echo "Install the BigVolumeBrowser Fiji update site or set BVB_JAR to build it." >&2
+  else
   rm -rf "$BVB_PROVIDER_CLASSES_DIR"
   mkdir -p "$BVB_PROVIDER_CLASSES_DIR"
 
@@ -400,6 +402,7 @@ if [[ -d "$BVB_PROVIDER_SRC_DIR" ]] \
   cp -f "$PROJECT_DIR/dist/$BVB_PROVIDER_JAR_NAME" "$tmp_bvb_target"
   mv -f "$tmp_bvb_target" "$IMAGEJ_PLUGINS_DIR/$BVB_PROVIDER_JAR_NAME"
   echo "Deployed: $IMAGEJ_PLUGINS_DIR/$BVB_PROVIDER_JAR_NAME"
+  fi
 fi
 
 if [[ -d "$THREEDSCRIPT_PROVIDER_SRC_DIR" ]] \
@@ -419,6 +422,42 @@ if [[ -d "$THREEDSCRIPT_PROVIDER_SRC_DIR" ]] \
   cp -f "$PROJECT_DIR/dist/$THREEDSCRIPT_PROVIDER_JAR_NAME" "$tmp_3dscript_target"
   mv -f "$tmp_3dscript_target" "$IMAGEJ_PLUGINS_DIR/$THREEDSCRIPT_PROVIDER_JAR_NAME"
   echo "Deployed: $IMAGEJ_PLUGINS_DIR/$THREEDSCRIPT_PROVIDER_JAR_NAME"
+fi
+
+# The OMERO provider compiles against the OMERO gateway bundled with the
+# OMERO.imagej plugin jar (omero_ij-*-all.jar) deployed in the Fiji plugins
+# directory. Override its location with OMERO_IJ_JAR if needed.
+if [[ -d "$OMERO_PROVIDER_SRC_DIR" ]] \
+  && find "$OMERO_PROVIDER_SRC_DIR" -name "*.java" -type f | grep -q .; then
+  omero_ij_jar="${OMERO_IJ_JAR:-}"
+  if [[ -z "$omero_ij_jar" || ! -f "$omero_ij_jar" ]]; then
+    omero_ij_jar="$(find "$IMAGEJ_PLUGINS_DIR" -maxdepth 1 -type f -name 'omero_ij-*-all.jar' 2>/dev/null | sort -V | tail -n 1 || true)"
+  fi
+  if [[ -z "$omero_ij_jar" || ! -f "$omero_ij_jar" ]] && [[ -n "$FIJI_JARS_DIR" && -d "$FIJI_JARS_DIR" ]]; then
+    omero_ij_jar="$(find "$FIJI_JARS_DIR" -maxdepth 1 -type f -name 'omero_ij*.jar' 2>/dev/null | sort -V | tail -n 1 || true)"
+  fi
+  if [[ -z "$omero_ij_jar" || ! -f "$omero_ij_jar" ]]; then
+    echo "Skipping OMERO provider: no OMERO.imagej jar (omero_ij-*-all.jar) found." >&2
+    echo "Install OMERO.imagej into $IMAGEJ_PLUGINS_DIR or set OMERO_IJ_JAR." >&2
+  else
+    echo "Using OMERO gateway jar: $omero_ij_jar"
+    rm -rf "$OMERO_PROVIDER_CLASSES_DIR"
+    mkdir -p "$OMERO_PROVIDER_CLASSES_DIR"
+
+    omero_compile_cp="$COMPILE_CP:$PROJECT_DIR/target/classes:$omero_ij_jar"
+    find "$OMERO_PROVIDER_SRC_DIR" -name "*.java" -type f -print0 \
+      | xargs -0 javac -encoding UTF-8 --release 11 -cp "$omero_compile_cp" -d "$OMERO_PROVIDER_CLASSES_DIR"
+
+    if [[ -d "$OMERO_PROVIDER_RES_DIR" ]]; then
+      cp -R "$OMERO_PROVIDER_RES_DIR"/* "$OMERO_PROVIDER_CLASSES_DIR"/ 2>/dev/null || true
+    fi
+
+    jar cf "$PROJECT_DIR/dist/$OMERO_PROVIDER_JAR_NAME" -C "$OMERO_PROVIDER_CLASSES_DIR" .
+    tmp_omero_target="$IMAGEJ_PLUGINS_DIR/.${OMERO_PROVIDER_JAR_NAME}.tmp.$$"
+    cp -f "$PROJECT_DIR/dist/$OMERO_PROVIDER_JAR_NAME" "$tmp_omero_target"
+    mv -f "$tmp_omero_target" "$IMAGEJ_PLUGINS_DIR/$OMERO_PROVIDER_JAR_NAME"
+    echo "Deployed: $IMAGEJ_PLUGINS_DIR/$OMERO_PROVIDER_JAR_NAME"
+  fi
 fi
 
 while IFS= read -r dep_jar; do
