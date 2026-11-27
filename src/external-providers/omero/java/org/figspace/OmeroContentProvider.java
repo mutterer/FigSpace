@@ -921,14 +921,13 @@ public class OmeroContentProvider implements FigureContentProvider {
                 composite.setMode(CompositeImage.COMPOSITE);
                 result = composite;
             } else {
-                // Single plane (grayscale) mode: no LUTs; apply the server
-                // display window to the current channel so the browsing view
-                // matches what the panel will render.
+                // Single-channel viewer (or single plane mode): apply the
+                // server LUT color ramp and display window so the browsing
+                // view matches what the panel will render and capture.
                 int c = clamp(imp.getC() - 1, 0, state.channelCount - 1);
-                if (Double.isFinite(state.windowStart[c]) && Double.isFinite(state.windowEnd[c])
-                        && state.windowEnd[c] > state.windowStart[c]) {
-                    imp.getProcessor().setMinAndMax(state.windowStart[c], state.windowEnd[c]);
-                }
+                ensureChannelWindow(imp, state, c);
+                imp.getProcessor().setLut(lutFromState(state, c));
+                imp.getProcessor().setMinAndMax(state.windowStart[c], state.windowEnd[c]);
             }
             return result;
         } catch (Throwable ex) {
@@ -1015,6 +1014,9 @@ public class OmeroContentProvider implements FigureContentProvider {
                 int selectedChannel = clamp(imp.getC() - 1, 0, state.channelCount - 1);
                 state.windowStart[selectedChannel] = processor.getMin();
                 state.windowEnd[selectedChannel] = processor.getMax();
+                if (processor.getLut() != null) {
+                    state.lutTables[selectedChannel] = lutToTable(processor.getLut());
+                }
             }
         } catch (Throwable ex) {
             log("OMERO provider: could not capture display state: " + ex.getMessage());
