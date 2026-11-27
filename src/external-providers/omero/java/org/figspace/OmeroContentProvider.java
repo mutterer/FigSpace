@@ -778,15 +778,17 @@ public class OmeroContentProvider implements FigureContentProvider {
                     }
                 }
                 processor = new ByteProcessor(width, height, data);
-            } else if ("uint16".equals(pixelType) || "int16".equals(pixelType)) {
+            } else if ("uint16".equals(pixelType)) {
                 short[] data = new short[width * height];
                 for (int y = 0; y < height; y++) {
                     for (int x = 0; x < width; x++) {
-                        data[y * width + x] = (short) clampToInt(values[x][y], Short.MIN_VALUE, 65535);
+                        data[y * width + x] = (short) clampToInt(values[x][y], 0, 65535);
                     }
                 }
                 processor = new ShortProcessor(width, height, data, null);
             } else {
+                // int8, int16, int32, uint32, float, double: keep the sampled
+                // values in a float processor (signed and wider types).
                 float[] data = new float[width * height];
                 for (int y = 0; y < height; y++) {
                     for (int x = 0; x < width; x++) {
@@ -981,31 +983,35 @@ public class OmeroContentProvider implements FigureContentProvider {
     }
 
     private static ImageProcessor toProcessor(double[][] values, int width, int height, String pixelType) {
-        if ("uint16".equals(pixelType) || "int16".equals(pixelType)) {
+        if ("uint8".equals(pixelType)) {
+            byte[] data = new byte[width * height];
+            for (int y = 0; y < height; y++) {
+                for (int x = 0; x < width; x++) {
+                    data[y * width + x] = (byte) clampToInt(values[x][y], 0, 255);
+                }
+            }
+            return new ByteProcessor(width, height, data);
+        }
+        if ("uint16".equals(pixelType)) {
             short[] data = new short[width * height];
             for (int y = 0; y < height; y++) {
                 for (int x = 0; x < width; x++) {
-                    data[y * width + x] = (short) clampToInt(values[x][y], Short.MIN_VALUE, 65535);
+                    data[y * width + x] = (short) clampToInt(values[x][y], 0, 65535);
                 }
             }
             return new ShortProcessor(width, height, data, null);
         }
-        if ("float".equals(pixelType) || "double".equals(pixelType)) {
-            float[] data = new float[width * height];
-            for (int y = 0; y < height; y++) {
-                for (int x = 0; x < width; x++) {
-                    data[y * width + x] = (float) values[x][y];
-                }
-            }
-            return new FloatProcessor(width, height, data);
-        }
-        byte[] data = new byte[width * height];
+        // int8, int16, int32, uint32, float, double: keep the sampled values
+        // (including negatives and values wider than 16 bits) in a float
+        // processor; clipping them into an unsigned byte/short processor
+        // would corrupt signed and wider data.
+        float[] data = new float[width * height];
         for (int y = 0; y < height; y++) {
             for (int x = 0; x < width; x++) {
-                data[y * width + x] = (byte) clampToInt(values[x][y], 0, 255);
+                data[y * width + x] = (float) values[x][y];
             }
         }
-        return new ByteProcessor(width, height, data);
+        return new FloatProcessor(width, height, data);
     }
 
     /** Captures the display state the user may have adjusted in Fiji. */
