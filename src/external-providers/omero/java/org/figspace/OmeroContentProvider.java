@@ -849,7 +849,8 @@ public class OmeroContentProvider implements FigureContentProvider {
     private RenderOutcome interactiveRender(Gateway gateway, SecurityContext context, PixelsData pixels,
             ChannelState state, DataSource input, String previousSourceRect, int targetWidthPx, int targetHeightPx,
             boolean channelsMode, double pixelWidth, String pixelUnit) {
-        ImagePlus imp = buildInteractiveImage(gateway, context, pixels, state, pixelWidth, pixelUnit);
+        ImagePlus imp = buildInteractiveImage(gateway, context, pixels, state, pixelWidth, pixelUnit,
+                channelsMode);
         if (imp == null) {
             return null;
         }
@@ -895,7 +896,7 @@ public class OmeroContentProvider implements FigureContentProvider {
      * gateway session is alive during the whole interactive wait). Channels
      * mode shows a composite with the stored LUTs and display windows. */
     private ImagePlus buildInteractiveImage(Gateway gateway, SecurityContext context, PixelsData pixels,
-            ChannelState state, double pixelWidth, String pixelUnit) {
+            ChannelState state, double pixelWidth, String pixelUnit, boolean channelsMode) {
         try {
             RawDataFacility raw = gateway.getFacility(RawDataFacility.class);
             String pixelType = pixels.getPixelType() == null ? "uint8" : pixels.getPixelType().toLowerCase();
@@ -907,7 +908,7 @@ public class OmeroContentProvider implements FigureContentProvider {
             imp.getCalibration().pixelHeight = pixelWidth;
             imp.getCalibration().setUnit(pixelUnit);
             ImagePlus result = imp;
-            if (state.channelCount > 1) {
+            if (state.channelCount > 1 && channelsMode) {
                 CompositeImage composite = new CompositeImage(imp, CompositeImage.COMPOSITE);
                 for (int c = 0; c < state.channelCount; c++) {
                     ensureChannelWindow(imp, state, c);
@@ -915,6 +916,15 @@ public class OmeroContentProvider implements FigureContentProvider {
                 }
                 composite.setMode(CompositeImage.COMPOSITE);
                 result = composite;
+            } else {
+                // Single plane (grayscale) mode: no LUTs; apply the server
+                // display window to the current channel so the browsing view
+                // matches what the panel will render.
+                int c = clamp(imp.getC() - 1, 0, state.channelCount - 1);
+                if (Double.isFinite(state.windowStart[c]) && Double.isFinite(state.windowEnd[c])
+                        && state.windowEnd[c] > state.windowStart[c]) {
+                    imp.getProcessor().setMinAndMax(state.windowStart[c], state.windowEnd[c]);
+                }
             }
             return result;
         } catch (Throwable ex) {
@@ -998,8 +1008,9 @@ public class OmeroContentProvider implements FigureContentProvider {
             }
             ImageProcessor processor = imp.getProcessor();
             if (processor != null) {
-                state.windowStart[0] = processor.getMin();
-                state.windowEnd[0] = processor.getMax();
+                int selectedChannel = clamp(imp.getC() - 1, 0, state.channelCount - 1);
+                state.windowStart[selectedChannel] = processor.getMin();
+                state.windowEnd[selectedChannel] = processor.getMax();
             }
         } catch (Throwable ex) {
             log("OMERO provider: could not capture display state: " + ex.getMessage());
