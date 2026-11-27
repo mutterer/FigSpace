@@ -918,7 +918,25 @@ public class OmeroContentProvider implements FigureContentProvider {
                     ensureChannelWindow(imp, state, c);
                     composite.setChannelLut(lutFromState(state, c), c + 1);
                 }
+                // Apply the stored/active channel mask so a split-channel
+                // panel re-opens showing only its own channel (all channels
+                // active for a fresh or full view; never an all-off mask).
+                StringBuilder channelMask = new StringBuilder(state.channelCount);
+                for (boolean active : state.active) {
+                    channelMask.append(active ? "1" : "0");
+                }
+                if (channelMask.indexOf("1") < 0) {
+                    for (int c = 0; c < state.channelCount; c++) {
+                        channelMask.setCharAt(c, '1');
+                    }
+                }
                 composite.setMode(CompositeImage.COMPOSITE);
+                // Apply the mask on the CompositeImage itself (FigureJ's
+                // applyStoredCompositeDisplayState does the same): calling it
+                // on the underlying plain ImagePlus is a no-op because
+                // ImagePlus.setActiveChannels requires isComposite().
+                composite.setActiveChannels(channelMask.toString());
+                composite.updateAllChannelsAndDraw();
                 result = composite;
             } else {
                 // Single-channel viewer (or single plane mode): apply the
