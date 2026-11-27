@@ -854,11 +854,15 @@ public class OmeroContentProvider implements FigureContentProvider {
         if (imp == null) {
             return null;
         }
-        // Restore the plane stored with the panel so re-opening continues
-        // where the user left off (engine defaults for a fresh panel).
-        int restoreC = clamp((input != null ? input.getChannel() : 1), 1, Math.max(1, state.channelCount));
-        int restoreZ = clamp((input != null ? input.getSlice() : state.defaultZ + 1), 1, Math.max(1, pixels.getSizeZ()));
-        int restoreT = clamp((input != null ? input.getFrame() : state.defaultT + 1), 1, Math.max(1, pixels.getSizeT()));
+        // Restore a saved OMERO view; a fresh datasource (or one created for
+        // another provider) opens at the server's default plane. An initialized
+        // panel datasource is recognized by its omero:// file identity, which
+        // the provider sets on every successful render.
+        boolean hasStoredPlane = input != null
+                && trim(input.getFilePath()).startsWith("omero://");
+        int restoreC = clamp(hasStoredPlane ? input.getChannel() : 1, 1, Math.max(1, state.channelCount));
+        int restoreZ = clamp(hasStoredPlane ? input.getSlice() : state.defaultZ + 1, 1, Math.max(1, pixels.getSizeZ()));
+        int restoreT = clamp(hasStoredPlane ? input.getFrame() : state.defaultT + 1, 1, Math.max(1, pixels.getSizeT()));
         imp.setPosition(restoreC, restoreZ, restoreT);
         FigureJContentPovider figJ = new FigureJContentPovider();
         FigureJContentPovider.SelectionGeometry selection = figJ.waitForViewfinderSelection(
