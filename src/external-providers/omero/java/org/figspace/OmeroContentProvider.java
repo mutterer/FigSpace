@@ -1152,13 +1152,13 @@ public class OmeroContentProvider implements FigureContentProvider {
                 Math.max(1, pixels.getSizeT()) });
         metadata.setSlice(outcome.z + 1);
         metadata.setFrame(outcome.t + 1);
+        metadata.setChannel(clamp(outcome.channel, 0, Math.max(0, state.channelCount - 1)) + 1);
         metadata.setPixelCalibration(pixelWidth, pixelUnit);
         if (outcome.xCoords != null && outcome.yCoords != null) {
             metadata.setCoords(outcome.xCoords, outcome.yCoords);
         }
         if (!channelsMode) {
             int c = clamp(outcome.channel, 0, Math.max(0, state.channelCount - 1));
-            metadata.setChannel(c + 1);
             if (Double.isFinite(state.windowStart[c]) && Double.isFinite(state.windowEnd[c])) {
                 metadata.setDisplayRange(state.windowStart[c], state.windowEnd[c]);
             }
