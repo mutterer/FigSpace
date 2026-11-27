@@ -580,6 +580,11 @@ public class FigureJContentPovider implements FigureContentProvider, PlugIn {
 
         CountDownLatch latch = new CountDownLatch(1);
         AtomicReference<SelectionGeometry> selectedGeometry = new AtomicReference<>();
+        // Set when the image window is closed before confirmation: the wait
+        // must end as a cancellation, otherwise the render thread (and its
+        // OMERO gateway session, if any) would block indefinitely.
+        java.util.concurrent.atomic.AtomicBoolean windowClosedByUser =
+                new java.util.concurrent.atomic.AtomicBoolean(false);
         final long[] lastPressMillis = { 0L };
         final Point[] lastPressPoint = { null };
         final long acceptClicksAfterMillis = System.currentTimeMillis() + VIEWFINDER_CLICK_ARM_DELAY_MS;
@@ -633,6 +638,24 @@ public class FigureJContentPovider implements FigureContentProvider, PlugIn {
 
         canvas.addMouseListener(viewFinderMouseBridge);
         canvas.addMouseMotionListener(viewFinderMouseBridge);
+        // Cancel the wait when the image window is closed: otherwise the
+        // render thread would block indefinitely with its gateway session
+        // (and, for remote providers, the server login) still open.
+        Thread windowWatchdog = new Thread(() -> {
+            try {
+                while (latch.getCount() > 0 && !windowClosedByUser.get()) {
+                    Thread.sleep(200L);
+                    if (imp.getWindow() == null) {
+                        windowClosedByUser.set(true);
+                        latch.countDown();
+                    }
+                }
+            } catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
+            }
+        }, "Fig_Space viewfinder window watchdog");
+        windowWatchdog.setDaemon(true);
+        windowWatchdog.start();
         try {
             latch.await();
         } catch (InterruptedException ex) {
@@ -642,6 +665,12 @@ public class FigureJContentPovider implements FigureContentProvider, PlugIn {
             canvas.removeMouseListener(viewFinderMouseBridge);
             canvas.removeMouseMotionListener(viewFinderMouseBridge);
             restoreTool(previousTool);
+            windowWatchdog.interrupt();
+        }
+
+        if (windowClosedByUser.get()) {
+            IJ.showStatus("Viewfinder canceled (image window closed).");
+            return null;
         }
 
         return selectedGeometry.get();
