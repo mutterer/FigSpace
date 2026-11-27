@@ -57,10 +57,8 @@ import omero.gateway.rnd.Plane2D;
  * split channels, and copy/paste of LUTs and display settings.
  *
  * <p>Initial LUT colors and display windows come from the image's saved
- * rendering settings on the server (read through the rendering engine). Two
- * render modes exist: "Channels (rendering settings)" composites all active
- * channels with their LUTs, "Single plane (grayscale)" renders one channel
- * without LUTs.
+ * rendering settings on the server (read through the rendering engine): all
+ * active channels are composited with their LUTs and display windows.
  *
  * <p>An interactive render (Render button or double-click) downloads the
  * plane stack into Fiji as a composite image, overlays a rotatable viewfinder
@@ -79,11 +77,7 @@ public class OmeroContentProvider implements FigureContentProvider {
     private static final String KEY_PORT = "port";
     private static final String KEY_USERNAME = "username";
     private static final String KEY_IMAGE_ID = "imageId";
-    private static final String KEY_MODE = "mode";
     private static final String KEY_SCALEBAR = "scalebar_size";
-
-    private static final String MODE_CHANNELS = "Channels (rendering settings)";
-    private static final String MODE_SINGLE = "Single plane (grayscale)";
 
     private static final int DEFAULT_PORT = 4064;
 
@@ -162,8 +156,6 @@ public class OmeroContentProvider implements FigureContentProvider {
                         trim(prefGet(PREF_USERNAME))),
                 new ProviderProperty(KEY_IMAGE_ID, "Image ID", ProviderProperty.Type.TEXT,
                         trim(prefGet(PREF_IMAGE_ID))),
-                new ProviderProperty(KEY_MODE, "Image mode", ProviderProperty.Type.SELECT, MODE_CHANNELS,
-                        Arrays.asList(MODE_CHANNELS, MODE_SINGLE)),
                 new ProviderProperty(KEY_SCALEBAR, "Scalebar", ProviderProperty.Type.SLIDER_NUMFIELD, ""));
     }
 
@@ -187,8 +179,6 @@ public class OmeroContentProvider implements FigureContentProvider {
         int port = parseInt(defaultIfBlank(trim(props.get(KEY_PORT)), trim(prefGet(PREF_PORT))), DEFAULT_PORT);
         String username = defaultIfBlank(trim(props.get(KEY_USERNAME)), trim(prefGet(PREF_USERNAME)));
         String imageIdText = defaultIfBlank(trim(props.get(KEY_IMAGE_ID)), trim(prefGet(PREF_IMAGE_ID)));
-        boolean channelsMode = !MODE_SINGLE.equals(trim(props.get(KEY_MODE)));
-
         String password = cachedPassword(server, port, username);
         boolean passwordFromCache = password != null;
 
@@ -260,17 +250,20 @@ public class OmeroContentProvider implements FigureContentProvider {
                 int z = clamp((input != null ? input.getSlice() : 1) - 1, 0, pixels.getSizeZ() - 1);
                 int t = clamp((input != null ? input.getFrame() : 1) - 1, 0, pixels.getSizeT() - 1);
                 int c = clamp((input != null ? input.getChannel() : 1) - 1, 0, pixels.getSizeC() - 1);
+                log("OMERO provider: headless render (region="
+                        + (sourceRect == null || sourceRect.isEmpty() ? "none" : "stored")
+                        + ", panel=" + targetWidthPx + "x" + targetHeightPx + " px)");
                 outcome = headlessRender(gateway, context, pixels, state, z, t, c, sourceRect,
-                        targetWidthPx, targetHeightPx, channelsMode);
+                        targetWidthPx, targetHeightPx);
             } else {
                 outcome = interactiveRender(gateway, context, pixels, state, input, sourceRect,
-                        targetWidthPx, targetHeightPx, channelsMode, pixelWidth, pixelUnit);
+                        targetWidthPx, targetHeightPx, pixelWidth, pixelUnit);
             }
             if (outcome == null || outcome.image == null) {
                 return new Object[] { null };
             }
 
-            DataSource metadata = buildMetadata(pixels, state, input, outcome, channelsMode, pixelWidth, pixelUnit);
+            DataSource metadata = buildMetadata(pixels, state, input, outcome, pixelWidth, pixelUnit);
             // Effective calibration of the RENDERED view: the crop rectangle
             // (or the full source width) is scaled into the panel render, so
             // the micrometres per rendered pixel differ from the source image.
@@ -625,10 +618,8 @@ public class OmeroContentProvider implements FigureContentProvider {
     /** Renders the stored state; applies the stored source rectangle when present. */
     private RenderOutcome headlessRender(Gateway gateway, SecurityContext context, PixelsData pixels,
             ChannelState state, int z, int t, int channel, String sourceRect,
-            int targetWidthPx, int targetHeightPx, boolean channelsMode) {
-        BufferedImage full = channelsMode
-                ? renderChannels(gateway, context, pixels, state, z, t)
-                : renderSinglePlane(gateway, context, pixels, state, z, t, channel);
+            int targetWidthPx, int targetHeightPx) {
+        BufferedImage full = renderChannels(gateway, context, pixels, state, z, t);
         if (full == null) {
             return null;
         }
@@ -639,13 +630,16 @@ public class OmeroContentProvider implements FigureContentProvider {
             ImagePlus plane = new ImagePlus("omero-plane", full);
             FigureJContentPovider.SelectionGeometry selection = figJ.waitForViewfinderSelection(
                     plane, plane.getProcessor(), targetWidthPx, targetHeightPx, sourceRect, true);
-            if (selection != null) {
+            if (selection == null) {
+                log("OMERO provider: stored region could not be restored; using the full field of view.");
+            } else {
                 BufferedImage cropped = figJ.transformUsingViewFinderAffine(
                         full, selection, targetWidthPx, targetHeightPx, interpolationConstant());
                 if (cropped != null) {
                     return new RenderOutcome(cropped, figJ.formatSourceRectCoords(selection),
                             selection.xVals, selection.yVals, z, t, channel);
                 }
+                log("OMERO provider: stored region transform failed; using the full field of view.");
             }
         }
         return new RenderOutcome(scaleToFill(full, targetWidthPx, targetHeightPx), "", null, null, z, t, channel);
@@ -746,86 +740,6 @@ public class OmeroContentProvider implements FigureContentProvider {
     }
 
     /** Renders one channel in grayscale (single plane mode), honoring stored state. */
-    private BufferedImage renderSinglePlane(Gateway gateway, SecurityContext context, PixelsData pixels,
-            ChannelState state, int z, int t, int channel) {
-        try {
-            RawDataFacility raw = gateway.getFacility(RawDataFacility.class);
-            int width = Math.max(1, pixels.getSizeX());
-            int height = Math.max(1, pixels.getSizeY());
-            int c = clamp(channel, 0, Math.max(0, state.channelCount - 1));
-            Plane2D plane = raw.getPlane(context, pixels, z, t, c);
-            if (plane == null) {
-                return null;
-            }
-            double[][] values = plane.getPixelValues();
-            double lo = state.windowStart[c];
-            double hi = state.windowEnd[c];
-            if (!Double.isFinite(lo) || !Double.isFinite(hi) || hi <= lo) {
-                double[] bounds = dataBounds(values);
-                lo = bounds[0];
-                hi = bounds[1];
-                state.windowStart[c] = lo;
-                state.windowEnd[c] = hi;
-            }
-            byte[][] table = state.lutTables[c];
-            String pixelType = pixels.getPixelType() == null ? "uint8" : pixels.getPixelType().toLowerCase();
-            ImageProcessor processor;
-            if ("uint8".equals(pixelType)) {
-                byte[] data = new byte[width * height];
-                for (int y = 0; y < height; y++) {
-                    for (int x = 0; x < width; x++) {
-                        data[y * width + x] = (byte) clampToInt(values[x][y], 0, 255);
-                    }
-                }
-                processor = new ByteProcessor(width, height, data);
-            } else if ("uint16".equals(pixelType)) {
-                short[] data = new short[width * height];
-                for (int y = 0; y < height; y++) {
-                    for (int x = 0; x < width; x++) {
-                        data[y * width + x] = (short) clampToInt(values[x][y], 0, 65535);
-                    }
-                }
-                processor = new ShortProcessor(width, height, data, null);
-            } else {
-                // int8, int16, int32, uint32, float, double: keep the sampled
-                // values in a float processor (signed and wider types).
-                float[] data = new float[width * height];
-                for (int y = 0; y < height; y++) {
-                    for (int x = 0; x < width; x++) {
-                        data[y * width + x] = (float) values[x][y];
-                    }
-                }
-                processor = new FloatProcessor(width, height, data);
-            }
-            processor.setMinAndMax(lo, hi);
-            if (table != null) {
-                return applyLutToProcessor(processor, table, lo, hi);
-            }
-            return new ImagePlus("omero", processor).getBufferedImage();
-        } catch (Throwable ex) {
-            log("OMERO provider: single plane render failed: " + ex.getMessage());
-            return null;
-        }
-    }
-
-    /** Maps a grayscale processor through an RGB LUT table. */
-    private BufferedImage applyLutToProcessor(ImageProcessor processor, byte[][] table, double lo, double hi) {
-        int width = processor.getWidth();
-        int height = processor.getHeight();
-        double scale = 255.0 / Math.max(1e-12, hi - lo);
-        int[] packed = new int[width * height];
-        for (int y = 0; y < height; y++) {
-            for (int x = 0; x < width; x++) {
-                int value = clampToInt((processor.getf(x, y) - lo) * scale, 0, 255);
-                packed[y * width + x] = 0xFF000000
-                        | ((table[0][value] & 0xFF) << 16)
-                        | ((table[1][value] & 0xFF) << 8)
-                        | (table[2][value] & 0xFF);
-            }
-        }
-        return new ColorProcessor(width, height, packed).getBufferedImage();
-    }
-
     private double[] dataBounds(double[][] values) {
         double min = Double.POSITIVE_INFINITY;
         double max = Double.NEGATIVE_INFINITY;
@@ -850,9 +764,8 @@ public class OmeroContentProvider implements FigureContentProvider {
      */
     private RenderOutcome interactiveRender(Gateway gateway, SecurityContext context, PixelsData pixels,
             ChannelState state, DataSource input, String previousSourceRect, int targetWidthPx, int targetHeightPx,
-            boolean channelsMode, double pixelWidth, String pixelUnit) {
-        ImagePlus imp = buildInteractiveImage(gateway, context, pixels, state, pixelWidth, pixelUnit,
-                channelsMode);
+            double pixelWidth, String pixelUnit) {
+        ImagePlus imp = buildInteractiveImage(gateway, context, pixels, state, pixelWidth, pixelUnit);
         if (imp == null) {
             return null;
         }
@@ -874,7 +787,7 @@ public class OmeroContentProvider implements FigureContentProvider {
             log("OMERO provider: viewfinder canceled.");
             return null;
         }
-        captureInteractiveState(imp, state, channelsMode);
+        captureInteractiveState(imp, state);
         int z = clamp(imp.getZ() - 1, 0, Math.max(0, pixels.getSizeZ() - 1));
         int t = clamp(imp.getT() - 1, 0, Math.max(0, pixels.getSizeT() - 1));
         int c = clamp(imp.getC() - 1, 0, Math.max(0, state.channelCount - 1));
@@ -902,7 +815,7 @@ public class OmeroContentProvider implements FigureContentProvider {
      * gateway session is alive during the whole interactive wait). Channels
      * mode shows a composite with the stored LUTs and display windows. */
     private ImagePlus buildInteractiveImage(Gateway gateway, SecurityContext context, PixelsData pixels,
-            ChannelState state, double pixelWidth, String pixelUnit, boolean channelsMode) {
+            ChannelState state, double pixelWidth, String pixelUnit) {
         try {
             RawDataFacility raw = gateway.getFacility(RawDataFacility.class);
             String pixelType = pixels.getPixelType() == null ? "uint8" : pixels.getPixelType().toLowerCase();
@@ -914,7 +827,7 @@ public class OmeroContentProvider implements FigureContentProvider {
             imp.getCalibration().pixelHeight = pixelWidth;
             imp.getCalibration().setUnit(pixelUnit);
             ImagePlus result = imp;
-            if (state.channelCount > 1 && channelsMode) {
+            if (state.channelCount > 1) {
                 CompositeImage composite = new CompositeImage(imp, CompositeImage.COMPOSITE);
                 for (int c = 0; c < state.channelCount; c++) {
                     ensureChannelWindow(imp, state, c);
@@ -941,7 +854,7 @@ public class OmeroContentProvider implements FigureContentProvider {
                 composite.updateAllChannelsAndDraw();
                 result = composite;
             } else {
-                // Single-channel viewer (or single plane mode): apply the
+                // Single-channel viewer: apply the
                 // server LUT color ramp and display window so the browsing
                 // view matches what the panel will render and capture.
                 int c = clamp(imp.getC() - 1, 0, state.channelCount - 1);
@@ -1015,7 +928,7 @@ public class OmeroContentProvider implements FigureContentProvider {
     }
 
     /** Captures the display state the user may have adjusted in Fiji. */
-    private void captureInteractiveState(ImagePlus imp, ChannelState state, boolean channelsMode) {
+    private void captureInteractiveState(ImagePlus imp, ChannelState state) {
         try {
             if (imp instanceof CompositeImage) {
                 CompositeImage composite = (CompositeImage) imp;
@@ -1142,7 +1055,7 @@ public class OmeroContentProvider implements FigureContentProvider {
 
     /** Builds the panel metadata that enables split/LUT/display-setting features. */
     private DataSource buildMetadata(PixelsData pixels, ChannelState state, DataSource input,
-            RenderOutcome outcome, boolean channelsMode, double pixelWidth, String pixelUnit) {
+            RenderOutcome outcome, double pixelWidth, String pixelUnit) {
         DataSource metadata = input == null ? new DataSource() : input.clone();
         metadata.setDimensions(new int[] {
                 Math.max(1, pixels.getSizeX()),
@@ -1156,13 +1069,6 @@ public class OmeroContentProvider implements FigureContentProvider {
         metadata.setPixelCalibration(pixelWidth, pixelUnit);
         if (outcome.xCoords != null && outcome.yCoords != null) {
             metadata.setCoords(outcome.xCoords, outcome.yCoords);
-        }
-        if (!channelsMode) {
-            int c = clamp(outcome.channel, 0, Math.max(0, state.channelCount - 1));
-            if (Double.isFinite(state.windowStart[c]) && Double.isFinite(state.windowEnd[c])) {
-                metadata.setDisplayRange(state.windowStart[c], state.windowEnd[c]);
-            }
-            return metadata;
         }
         String[] luts = new String[state.channelCount];
         double[] mins = new double[state.channelCount];
@@ -1467,8 +1373,8 @@ public class OmeroContentProvider implements FigureContentProvider {
                 int c = clamp(channel.getIndex(), 0, state.channelCount - 1);
                 int[] color = state.colors[c];
                 Map<String, Object> panel = new LinkedHashMap<>();
-                panel.put("text", "Channel " + (channel.getIndex() + 1));
-                panel.put("label", name);
+                panel.put("text", name);
+                panel.put("label", "Channel " + (channel.getIndex() + 1));
                 panel.put("color", String.format("#%02X%02X%02X", color[0], color[1], color[2]));
                 channelPanels.add(panel);
             }

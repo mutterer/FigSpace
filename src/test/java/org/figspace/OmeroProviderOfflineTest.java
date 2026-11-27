@@ -41,10 +41,21 @@ public class OmeroProviderOfflineTest {
                 OmeroProviderOfflineTest.class.getClassLoader());
         Object provider = null;
         int discovered = 0;
-        for (FigureContentProvider candidate : loader) {
-            discovered++;
-            if (providerType.isInstance(candidate)) {
-                provider = candidate;
+        // Step through the iterator defensively: a single broken provider jar
+        // on the classpath must not abort the whole discovery.
+        java.util.Iterator<FigureContentProvider> it = loader.iterator();
+        while (true) {
+            try {
+                if (!it.hasNext()) {
+                    break;
+                }
+                FigureContentProvider candidate = it.next();
+                discovered++;
+                if (providerType.isInstance(candidate)) {
+                    provider = candidate;
+                }
+            } catch (Throwable broken) {
+                System.out.println("  (skipped a broken provider on the classpath: " + broken + ")");
             }
         }
         System.out.println("service loader providers: " + discovered
@@ -77,7 +88,7 @@ public class OmeroProviderOfflineTest {
                 failures++;
             }
         }
-        if (properties.size() != 6) {
+        if (properties.size() != 5) {
             failures++;
         }
         boolean defaultsTrackPrefs;

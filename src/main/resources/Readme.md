@@ -389,7 +389,6 @@ Supporting properties:
 | Port | OMERO port (default `4064`). |
 | User name | OMERO user name. |
 | Image ID | Numeric OMERO image ID. |
-| Mode | `Channels (rendering settings)` composites the active channels with their LUTs and display windows. `Single plane (grayscale)` renders the selected channel without LUTs. |
 | Scalebar | Scale bar length; empty hides it. Calibrated with the image's physical pixel size when available. |
 
 There are no baked-in server/user/ID values. The connection values you use
