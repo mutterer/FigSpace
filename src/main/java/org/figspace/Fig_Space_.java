@@ -3007,7 +3007,9 @@ public class Fig_Space_ implements PlugIn {
                 if (panel == null || isPageState(panel) || panelsWithChildren[i]) {
                     continue;
                 }
-                if (panel.typeName == null || !FIGUREJ_PANEL_TYPE.equalsIgnoreCase(panel.typeName.trim())) {
+                String trimmedTypeName = panel.typeName == null ? "" : panel.typeName.trim();
+                if (!FIGUREJ_PANEL_TYPE.equalsIgnoreCase(trimmedTypeName)
+                        && !OMERO_PANEL_TYPE.equalsIgnoreCase(trimmedTypeName)) {
                     continue;
                 }
                 if (panel.customProperties == null) {
