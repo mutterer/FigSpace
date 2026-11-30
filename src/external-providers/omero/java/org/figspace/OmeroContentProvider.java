@@ -373,17 +373,18 @@ public class OmeroContentProvider implements FigureContentProvider {
         private final int sizeT;
         private final int width;
         private final int height;
-        private final LinkedHashMap<Integer, ImageProcessor> cache = new LinkedHashMap<>(16, 0.75f, true) {
+        /** Decoded pixel arrays (byte[]/short[]/float[]) per full stack
+         * index. Processors are NOT cached: ImageJ's CompositeImage
+         * borrows and nulls them (setMode calls cip[i].setPixels(null)). */
+        private final LinkedHashMap<Integer, Object> planeCache = new LinkedHashMap<>(16, 0.75f, true) {
             @Override
-            protected boolean removeEldestEntry(Map.Entry<Integer, ImageProcessor> eldest) {
+            protected boolean removeEldestEntry(Map.Entry<Integer, Object> eldest) {
                 return size() > 16;
             }
         };
 
         private OmeroVirtualStack(RawDataFacility raw, SecurityContext context, PixelsData pixels,
                 String pixelType) {
-            // The 4-arg constructor initializes the slice-name arrays required
-            // by addSlice(String); path null keeps everything in memory.
             super(Math.max(1, pixels.getSizeX()), Math.max(1, pixels.getSizeY()), null, null);
             this.raw = raw;
             this.context = context;
@@ -395,20 +396,10 @@ public class OmeroContentProvider implements FigureContentProvider {
             this.width = Math.max(1, pixels.getSizeX());
             this.height = Math.max(1, pixels.getSizeY());
             for (int i = 0; i < sizeC * sizeZ * sizeT; i++) {
-                // VirtualStack.addSlice treats its argument as a file name and
-                // rejects null; the actual pixels come from getProcessor().
                 addSlice("plane-" + (i + 1));
             }
         }
 
-        /** ImageJ XYZCT slice order: n in 1..sizeC*sizeZ*sizeT. */
-        /**
-         * ImageJ XYZCT slice order (channels innermost): n in
-         * 1..sizeC*sizeZ*sizeT maps to (c, z, t) with c varying fastest. This
-         * matches ImagePlus.getStackIndex and CompositeImage.updateImage,
-         * which fetches getProcessor(getStackIndex(1, z, t) + i) for channel
-         * i at the current (z, t).
-         */
         @Override
         public ImageProcessor getProcessor(int n) {
             int c = (n - 1) % sizeC;
@@ -418,21 +409,85 @@ public class OmeroContentProvider implements FigureContentProvider {
             z = clamp(z, 0, sizeZ - 1);
             t = clamp(t, 0, sizeT - 1);
             Integer key = Integer.valueOf(n);
-            ImageProcessor cached = cache.get(key);
-            if (cached != null) {
-                return cached;
+            Object cached = planeCache.get(key);
+            if (cached == null) {
+                cached = fetchPlanePixels(c, z, t);
+                planeCache.put(key, cached);
             }
-            ImageProcessor processor;
+            return wrapProcessor(cached);
+        }
+
+        private Object fetchPlanePixels(int c, int z, int t) {
             try {
                 Plane2D plane = raw.getPlane(context, pixels, z, t, c);
-                processor = plane == null
-                        ? blankProcessor()
-                        : toProcessor(plane.getPixelValues(), width, height, pixelType);
+                if (plane == null) {
+                    return blankArray();
+                }
+                return toPixelArray(plane.getPixelValues(), pixelType);
             } catch (Throwable ex) {
-                processor = blankProcessor();
+                return blankArray();
             }
-            cache.put(key, processor);
-            return processor;
+        }
+
+        /** Wraps a defensive COPY of the decoded pixels in a fresh processor.
+         * ImageJ's CompositeImage borrows the stack's processors (cip[i]) and
+         * nulls their pixels when the display mode changes, so returning the
+         * cached instances would corrupt the cache and crash later updates. */
+        private ImageProcessor wrapProcessor(Object cached) {
+            int len = width * height;
+            if (cached instanceof byte[]) {
+                byte[] arr = (byte[]) cached;
+                return new ByteProcessor(width, height,
+                        arr.length == len ? Arrays.copyOf(arr, len) : new byte[len], null);
+            }
+            if (cached instanceof short[]) {
+                short[] arr = (short[]) cached;
+                return new ShortProcessor(width, height,
+                        arr.length == len ? Arrays.copyOf(arr, len) : new short[len], null);
+            }
+            float[] arr = cached instanceof float[] ? (float[]) cached : new float[len];
+            return new FloatProcessor(width, height,
+                    arr.length == len ? Arrays.copyOf(arr, len) : new float[len], null);
+        }
+
+        private Object blankArray() {
+            if ("uint16".equals(pixelType)) {
+                return new short[width * height];
+            }
+            if ("uint8".equals(pixelType)) {
+                return new byte[width * height];
+            }
+            return new float[width * height];
+        }
+
+        private Object toPixelArray(double[][] values, String type) {
+            if ("uint8".equals(type)) {
+                byte[] data = new byte[width * height];
+                for (int y = 0; y < height; y++) {
+                    for (int x = 0; x < width; x++) {
+                        data[y * width + x] = (byte) clampToInt(values[x][y], 0, 255);
+                    }
+                }
+                return data;
+            }
+            if ("uint16".equals(type)) {
+                short[] data = new short[width * height];
+                for (int y = 0; y < height; y++) {
+                    for (int x = 0; x < width; x++) {
+                        data[y * width + x] = (short) clampToInt(values[x][y], 0, 65535);
+                    }
+                }
+                return data;
+            }
+            // int8, int16, int32, uint32, float, double: keep the sampled
+            // values in a float array (signed and wider types).
+            float[] data = new float[width * height];
+            for (int y = 0; y < height; y++) {
+                for (int x = 0; x < width; x++) {
+                    data[y * width + x] = (float) values[x][y];
+                }
+            }
+            return data;
         }
 
         @Override
@@ -442,13 +497,8 @@ public class OmeroContentProvider implements FigureContentProvider {
             int t = (n - 1) / (sizeC * sizeZ);
             return "c=" + (c + 1) + ", z=" + (z + 1) + ", t=" + (t + 1);
         }
-
-        private ImageProcessor blankProcessor() {
-            return new ByteProcessor(width, height);
-        }
     }
 
-    /** Render result: image, optional source rectangle, coordinates, and plane selection. */
     private static final class RenderOutcome {
         private final BufferedImage image;
         private final String sourceRect;
@@ -1114,9 +1164,8 @@ public class OmeroContentProvider implements FigureContentProvider {
         int rangeChannel = state.displayMode == CompositeImage.COMPOSITE
                 ? firstActiveChannel(state)
                 : clamp(outcome.channel, 0, Math.max(0, state.channelCount - 1));
-        int first = rangeChannel;
-        if (Double.isFinite(mins[first]) && Double.isFinite(maxs[first])) {
-            metadata.setDisplayRange(mins[first], maxs[first]);
+        if (Double.isFinite(mins[rangeChannel]) && Double.isFinite(maxs[rangeChannel])) {
+            metadata.setDisplayRange(mins[rangeChannel], maxs[rangeChannel]);
         }
         return metadata;
     }
