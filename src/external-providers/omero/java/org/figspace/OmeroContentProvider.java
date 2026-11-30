@@ -337,6 +337,9 @@ public class OmeroContentProvider implements FigureContentProvider {
         private final byte[][][] lutTables;
         private int defaultZ;
         private int defaultT;
+        /** ImageJ composite display mode captured from the viewer
+         * (COMPOSITE, COLOR, or GRAYSCALE). */
+        private int displayMode = CompositeImage.COMPOSITE;
 
         private ChannelState(int channelCount) {
             this.channelCount = channelCount;
@@ -519,6 +522,11 @@ public class OmeroContentProvider implements FigureContentProvider {
         if (input == null) {
             return;
         }
+        int savedMode = input.getCompositeDisplayMode();
+        if (savedMode == CompositeImage.COMPOSITE || savedMode == CompositeImage.COLOR
+                || savedMode == CompositeImage.GRAYSCALE) {
+            state.displayMode = savedMode;
+        }
         String mask = input.getActChs();
         if (mask != null && mask.length() == state.channelCount) {
             for (int c = 0; c < state.channelCount; c++) {
@@ -619,7 +627,7 @@ public class OmeroContentProvider implements FigureContentProvider {
     private RenderOutcome headlessRender(Gateway gateway, SecurityContext context, PixelsData pixels,
             ChannelState state, int z, int t, int channel, String sourceRect,
             int targetWidthPx, int targetHeightPx) {
-        BufferedImage full = renderChannels(gateway, context, pixels, state, z, t);
+        BufferedImage full = renderChannels(gateway, context, pixels, state, z, t, channel);
         if (full == null) {
             return null;
         }
@@ -681,9 +689,16 @@ public class OmeroContentProvider implements FigureContentProvider {
      * with its display window and coloring it with its LUT table.
      */
     private BufferedImage renderChannels(Gateway gateway, SecurityContext context, PixelsData pixels,
-            ChannelState state, int z, int t) {
+            ChannelState state, int z, int t, int selectedChannel) {
         try {
             RawDataFacility raw = gateway.getFacility(RawDataFacility.class);
+            // COLOR and GRAYSCALE show only the current channel (ImageJ
+            // semantics); COMPOSITE sums the active channels.
+            boolean singleChannelMode = state.displayMode == CompositeImage.COLOR
+                    || state.displayMode == CompositeImage.GRAYSCALE;
+            int onlyChannel = singleChannelMode
+                    ? clamp(selectedChannel, 0, Math.max(0, state.channelCount - 1))
+                    : -1;
             int width = Math.max(1, pixels.getSizeX());
             int height = Math.max(1, pixels.getSizeY());
             int[] reds = new int[width * height];
@@ -691,6 +706,9 @@ public class OmeroContentProvider implements FigureContentProvider {
             int[] blues = new int[width * height];
             boolean anyActive = false;
             for (int c = 0; c < state.channelCount; c++) {
+                if (singleChannelMode && c != onlyChannel) {
+                    continue;
+                }
                 if (!state.active[c]) {
                     continue;
                 }
@@ -709,9 +727,11 @@ public class OmeroContentProvider implements FigureContentProvider {
                     state.windowStart[c] = lo;
                     state.windowEnd[c] = hi;
                 }
-                byte[][] table = state.lutTables[c] != null
-                        ? state.lutTables[c]
-                        : rampFromColor(state.colors[c]);
+                byte[][] table = state.displayMode == CompositeImage.GRAYSCALE
+                        ? rampFromColor(new int[] { 255, 255, 255 })
+                        : (state.lutTables[c] != null
+                                ? state.lutTables[c]
+                                : rampFromColor(state.colors[c]));
                 double scale = 255.0 / Math.max(1e-12, hi - lo);
                 for (int y = 0; y < height; y++) {
                     for (int x = 0; x < width; x++) {
@@ -726,7 +746,7 @@ public class OmeroContentProvider implements FigureContentProvider {
             if (!anyActive) {
                 log("OMERO provider: no active channels; rendering channel 1.");
                 state.active[0] = true;
-                return renderChannels(gateway, context, pixels, state, z, t);
+                return renderChannels(gateway, context, pixels, state, z, t, selectedChannel);
             }
             int[] packed = new int[width * height];
             for (int i = 0; i < packed.length; i++) {
@@ -833,24 +853,29 @@ public class OmeroContentProvider implements FigureContentProvider {
                     ensureChannelWindow(imp, state, c);
                     composite.setChannelLut(lutFromState(state, c), c + 1);
                 }
+                // Restore the captured display mode (composite, color, or
+                // grayscale) after the LUTs, matching FigureJ's
+                // applyStoredCompositeDisplayState convention.
+                composite.setMode(state.displayMode);
                 // Apply the stored/active channel mask so a split-channel
                 // panel re-opens showing only its own channel (all channels
                 // active for a fresh or full view; never an all-off mask).
-                StringBuilder channelMask = new StringBuilder(state.channelCount);
-                for (boolean active : state.active) {
-                    channelMask.append(active ? "1" : "0");
-                }
-                if (channelMask.indexOf("1") < 0) {
-                    for (int c = 0; c < state.channelCount; c++) {
-                        channelMask.setCharAt(c, '1');
+                // The mask is only meaningful in composite mode.
+                if (state.displayMode == CompositeImage.COMPOSITE) {
+                    StringBuilder channelMask = new StringBuilder(state.channelCount);
+                    for (boolean active : state.active) {
+                        channelMask.append(active ? "1" : "0");
                     }
+                    if (channelMask.indexOf("1") < 0) {
+                        for (int c = 0; c < state.channelCount; c++) {
+                            channelMask.setCharAt(c, '1');
+                        }
+                    }
+                    // Apply the mask on the CompositeImage itself (calling it
+                    // on the underlying plain ImagePlus is a no-op because
+                    // ImagePlus.setActiveChannels requires isComposite()).
+                    composite.setActiveChannels(channelMask.toString());
                 }
-                composite.setMode(CompositeImage.COMPOSITE);
-                // Apply the mask on the CompositeImage itself (FigureJ's
-                // applyStoredCompositeDisplayState does the same): calling it
-                // on the underlying plain ImagePlus is a no-op because
-                // ImagePlus.setActiveChannels requires isComposite().
-                composite.setActiveChannels(channelMask.toString());
                 composite.updateAllChannelsAndDraw();
                 result = composite;
             } else {
@@ -932,6 +957,7 @@ public class OmeroContentProvider implements FigureContentProvider {
         try {
             if (imp instanceof CompositeImage) {
                 CompositeImage composite = (CompositeImage) imp;
+                state.displayMode = composite.getMode();
                 boolean[] active = composite.getActiveChannels();
                 if (active != null && active.length == state.channelCount) {
                     System.arraycopy(active, 0, state.active, 0, state.channelCount);
@@ -1084,8 +1110,11 @@ public class OmeroContentProvider implements FigureContentProvider {
         }
         metadata.setActChs(mask.toString());
         metadata.setActiveChannels(state.active.clone());
-        metadata.setCompositeDisplayState(CompositeImage.COMPOSITE, luts, mins, maxs);
-        int first = firstActiveChannel(state);
+        metadata.setCompositeDisplayState(state.displayMode, luts, mins, maxs);
+        int rangeChannel = state.displayMode == CompositeImage.COMPOSITE
+                ? firstActiveChannel(state)
+                : clamp(outcome.channel, 0, Math.max(0, state.channelCount - 1));
+        int first = rangeChannel;
         if (Double.isFinite(mins[first]) && Double.isFinite(maxs[first])) {
             metadata.setDisplayRange(mins[first], maxs[first]);
         }
