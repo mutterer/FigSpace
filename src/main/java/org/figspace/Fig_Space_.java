@@ -1498,13 +1498,14 @@ public class Fig_Space_ implements PlugIn {
                     continue;
                 }
                 if ("omero-channel".equals(descriptor.get("kind"))) {
-                    // Channel name panel: an EMPTY Text panel (transparent
-                    // content) with the channel name as its colored label.
+                    // Channel panel: "Channel N" as the editable text and the
+                    // channel name as its LUT-colored label below the panel.
                     String label = descriptor.get("label") == null
                             ? null : String.valueOf(descriptor.get("label"));
                     String color = descriptor.get("color") == null
                             ? null : String.valueOf(descriptor.get("color"));
-                    addTextPanel(xMm, yMm, snapshot.widthMm, snapshot.heightMm, "", false);
+                    addTextPanel(xMm, yMm, snapshot.widthMm, snapshot.heightMm,
+                            String.valueOf(text), false);
                     FigurePanelSnapshot createdSnapshot = canvas.getSelectedFigurePanelSnapshot();
                     if (createdSnapshot != null) {
                         canvas.setPanelLabelTextAndColor(createdSnapshot.selectedItemId, label, color);

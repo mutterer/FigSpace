@@ -1451,8 +1451,8 @@ public class OmeroContentProvider implements FigureContentProvider {
                 int c = clamp(channel.getIndex(), 0, state.channelCount - 1);
                 int[] color = state.colors[c];
                 Map<String, Object> panel = new LinkedHashMap<>();
-                panel.put("text", name);
-                panel.put("label", "Channel " + (channel.getIndex() + 1));
+                panel.put("text", "Channel " + (channel.getIndex() + 1));
+                panel.put("label", name);
                 panel.put("color", String.format("#%02X%02X%02X", color[0], color[1], color[2]));
                 channelPanels.add(panel);
             }
