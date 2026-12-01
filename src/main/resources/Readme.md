@@ -360,10 +360,11 @@ image:
 
 - `Metadata: tags` — one line per tag attached to the image.
 - `Metadata: key-value pairs` — the map annotations as `key = value` lines.
-- `Metadata: channel names` — one **empty** Text panel per channel (transparent
-  content) whose **label** below shows the channel **name** in the
-  **channel's LUT color** (omero-figure style). The panels are regular editable
-  Text panels, so you can type into them later if needed.
+- `Metadata: channel names` — one small Text panel per channel: the panel text
+  is the channel index (`Channel 1`, `Channel 2`, … — editable) and the **label**
+  below shows the channel **name** in the **channel's LUT color**
+  (omero-figure style). The panels are regular editable Text panels, so you can
+  type into them later if needed.
 - `Metadata: all` — tags, key-value pairs, and channel names together.
 
 Supporting properties:
@@ -389,7 +390,6 @@ Supporting properties:
 | Port | OMERO port (default `4064`). |
 | User name | OMERO user name. |
 | Image ID | Numeric OMERO image ID. |
-| Mode | `Channels (rendering settings)` composites the active channels with their LUTs and display windows. `Single plane (grayscale)` renders the selected channel without LUTs. |
 | Scalebar | Scale bar length; empty hides it. Calibrated with the image's physical pixel size when available. |
 
 There are no baked-in server/user/ID values. The connection values you use

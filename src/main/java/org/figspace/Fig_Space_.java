@@ -1498,13 +1498,14 @@ public class Fig_Space_ implements PlugIn {
                     continue;
                 }
                 if ("omero-channel".equals(descriptor.get("kind"))) {
-                    // Channel name panel: an EMPTY Text panel (transparent
-                    // content) with the channel name as its colored label.
+                    // Channel panel: "Channel N" as the editable text and the
+                    // channel name as its LUT-colored label below the panel.
                     String label = descriptor.get("label") == null
                             ? null : String.valueOf(descriptor.get("label"));
                     String color = descriptor.get("color") == null
                             ? null : String.valueOf(descriptor.get("color"));
-                    addTextPanel(xMm, yMm, snapshot.widthMm, snapshot.heightMm, "", false);
+                    addTextPanel(xMm, yMm, snapshot.widthMm, snapshot.heightMm,
+                            String.valueOf(text), false);
                     FigurePanelSnapshot createdSnapshot = canvas.getSelectedFigurePanelSnapshot();
                     if (createdSnapshot != null) {
                         canvas.setPanelLabelTextAndColor(createdSnapshot.selectedItemId, label, color);
@@ -3007,7 +3008,9 @@ public class Fig_Space_ implements PlugIn {
                 if (panel == null || isPageState(panel) || panelsWithChildren[i]) {
                     continue;
                 }
-                if (panel.typeName == null || !FIGUREJ_PANEL_TYPE.equalsIgnoreCase(panel.typeName.trim())) {
+                String trimmedTypeName = panel.typeName == null ? "" : panel.typeName.trim();
+                if (!FIGUREJ_PANEL_TYPE.equalsIgnoreCase(trimmedTypeName)
+                        && !OMERO_PANEL_TYPE.equalsIgnoreCase(trimmedTypeName)) {
                     continue;
                 }
                 if (panel.customProperties == null) {
@@ -7901,7 +7904,13 @@ public class Fig_Space_ implements PlugIn {
 
                 int targetWidthPx = Math.max(1, (int) Math.round(targetPanel.widthMm / 25.4 * dpi));
                 int targetHeightPx = Math.max(1, (int) Math.round(targetPanel.heightMm / 25.4 * dpi));
-                boolean canReuseSourceRect = hasCurrentSizedSourceRect(targetPanel);
+                boolean canReuseSourceRect = hasCurrentSizedSourceRect(targetPanel)
+                        || (isOmeroPanel(targetPanel) && targetPanel.sourceRectCoords != null
+                                && !targetPanel.sourceRectCoords.trim().isEmpty());
+                if (!canReuseSourceRect && targetPanel.sourceRectCoords != null) {
+                    ij.IJ.log("Fig_Space: stored source region ignored (panel size changed since it"
+                            + " was validated); re-validate the crop to restore it.");
+                }
                 String sourceRectCoordsInput = canReuseSourceRect ? targetPanel.sourceRectCoords : null;
                 if (!canReuseSourceRect) {
                     targetPanel.sourceRectCoords = null;
