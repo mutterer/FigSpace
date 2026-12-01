@@ -108,7 +108,7 @@ import org.w3c.dom.NodeList;
 
 public class Fig_Space_ implements PlugIn {
 
-    public static final String VERSION = "0.2.8";
+    public static final String VERSION = "0.3.0";
     private static final String ASPECT_RATIO_LOCK_PROPERTY = "figspace.aspectRatioLocked";
     private static final int FRAME_WIDTH = 1300;
     private static final int FRAME_HEIGHT = 850;
