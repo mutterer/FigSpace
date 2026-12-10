@@ -108,7 +108,7 @@ import org.w3c.dom.NodeList;
 
 public class Fig_Space_ implements PlugIn {
 
-    public static final String VERSION = "0.3.0";
+    public static final String VERSION = "0.3.1";
     private static final String ASPECT_RATIO_LOCK_PROPERTY = "figspace.aspectRatioLocked";
     private static final int FRAME_WIDTH = 1300;
     private static final int FRAME_HEIGHT = 850;
@@ -302,7 +302,7 @@ public class Fig_Space_ implements PlugIn {
             if (autoSize) {
                 double dpi = frame.parsePositiveOrDefault(frame.figureDpiField.getText(), FigSpaceFrame.DEFAULT_FIGURE_DPI);
                 Map<String, String> properties = TextContentProvider.captureFont();
-                properties.put("text", mdtext == null ? "" : mdtext);
+                properties.put(TextContentProvider.TEXT, mdtext == null ? "" : mdtext);
                 Object[] output = new TextContentProvider().provideAutoSized(new Object[] {
                         xMm, yMm, 1.0, 1.0, dpi, 1, 1, TextContentProvider.TYPE_NAME,
                         null, null, properties });
@@ -321,7 +321,7 @@ public class Fig_Space_ implements PlugIn {
             } else {
                 createdId[0] = frame.createRectFromExternalCall(xMm, yMm, widthMm, heightMm);
                 frame.canvas.setSelectedFigurePanelType(TextContentProvider.TYPE_NAME);
-                frame.canvas.setSelectedFigurePanelCustomProperty("text", mdtext == null ? "" : mdtext);
+                frame.canvas.setSelectedFigurePanelCustomProperty(TextContentProvider.TEXT, mdtext);
                 frame.renderFigurePanelByItemId(createdId[0], true);
             }
         };
@@ -559,7 +559,7 @@ public class Fig_Space_ implements PlugIn {
             // Report on the calling macro thread, after any Swing work has completed.
             ij.macro.Interpreter interpreter = ij.macro.Interpreter.getInstance();
             if (interpreter != null) {
-                interpreter.abort("Fig_Space " + name + ": " + ex.getMessage());
+                interpreter.abort("FigSpace " + name + ": " + ex.getMessage());
             } else {
                 throw ex;
             }
@@ -635,9 +635,11 @@ public class Fig_Space_ implements PlugIn {
 
         private static final double DEFAULT_FIGURE_DPI = 300.0;
         private static final double DEFAULT_NUDGE_MM = 1.0;
+        private static final double DROPPED_PANEL_SIZE_MM = 50.0;
+        private static final double PAGE_DROP_MARGIN_MM = 10.0;
 
         private FigSpaceFrame() {
-            super("Fig_Space " + VERSION);
+            super("FigSpace " + VERSION);
 
             activeFrame = this;
             addWindowListener(new java.awt.event.WindowAdapter() {
@@ -925,7 +927,7 @@ public class Fig_Space_ implements PlugIn {
 
         private void openHelpWindow() {
             if (this.helpFrame == null || !this.helpFrame.isDisplayable()) {
-                this.helpFrame = new JFrame("Fig_Space Help");
+                this.helpFrame = new JFrame("FigSpace Help");
                 this.helpFrame.setDefaultCloseOperation(WindowConstants.HIDE_ON_CLOSE);
                 this.helpEditorPane = new JEditorPane();
                 this.helpEditorPane.setEditable(false);
@@ -944,7 +946,7 @@ public class Fig_Space_ implements PlugIn {
             if (this.helpEditorPane != null) {
                 this.helpEditorPane.setText(renderMarkdownAsHtml(loadHelpText()));
                 this.helpEditorPane.setCaretPosition(0);
-                this.helpFrame.setTitle("Fig_Space Help");
+                this.helpFrame.setTitle("FigSpace Help");
             }
 
             this.helpFrame.setVisible(true);
@@ -956,7 +958,7 @@ public class Fig_Space_ implements PlugIn {
         }
 
         private String loadHelpResource(String resourceName) {
-            String fallback = "Fig_Space instructions could not be loaded from resources/" + resourceName + ".";
+            String fallback = "FigSpace instructions could not be loaded from resources/" + resourceName + ".";
             try (InputStream stream = Fig_Space_.class.getResourceAsStream("/" + resourceName)) {
                 if (stream == null) {
                     return fallback;
@@ -991,10 +993,10 @@ public class Fig_Space_ implements PlugIn {
                 }
                 this.helpEditorPane.setText(renderMarkdownAsHtml(loadHelpResource(resourceName)));
                 this.helpEditorPane.setCaretPosition(0);
-                this.helpFrame.setTitle("Fig_Space Help — " + resourceName.replaceFirst("\\.md$", ""));
+                this.helpFrame.setTitle("FigSpace Help — " + resourceName.replaceFirst("\\.md$", ""));
             } catch (Exception ex) {
                 JOptionPane.showMessageDialog(this, "Could not open link:\n" + link + "\n\n" + ex.getMessage(),
-                        "Fig_Space Help", JOptionPane.ERROR_MESSAGE);
+                        "FigSpace Help", JOptionPane.ERROR_MESSAGE);
             }
         }
 
@@ -1157,7 +1159,7 @@ public class Fig_Space_ implements PlugIn {
                 }
 
                 if (currentPath == null || currentPath.trim().isEmpty()) {
-                    chooseProviderFileAndRender(filePropertyKey, "", fileEditor);
+                    chooseProviderPathAndRender(filePropertyKey, "", fileEditor, JFileChooser.FILES_ONLY);
                     return;
                 }
             }
@@ -1449,7 +1451,6 @@ public class Fig_Space_ implements PlugIn {
          * The metadata is fetched by the OMERO provider through reflection (the
          * provider lives in an external source tree compiled after this class).
          */
-        @SuppressWarnings("unchecked")
         private void importOmeroMetadata(FigurePanelSnapshot snapshot, String what) {
             FigureContentProvider provider = contentProviders.get(snapshot.typeName);
             if (provider == null) {
@@ -1472,12 +1473,12 @@ public class Fig_Space_ implements PlugIn {
             } catch (java.lang.reflect.InvocationTargetException ex) {
                 Throwable cause = ex.getCause();
                 String message = cause == null ? ex.getMessage() : cause.getMessage();
-                ij.IJ.log("Fig_Space: OMERO metadata import failed: " + message);
+                ij.IJ.log("FigSpace: OMERO metadata import failed: " + message);
                 JOptionPane.showMessageDialog(this, "OMERO metadata import failed:\n" + message,
                         "OMERO metadata", JOptionPane.ERROR_MESSAGE);
                 return;
             } catch (Throwable ex) {
-                ij.IJ.log("Fig_Space: OMERO metadata import failed: " + ex);
+                ij.IJ.log("FigSpace: OMERO metadata import failed: " + ex);
                 return;
             }
             if (descriptors == null || descriptors.isEmpty()) {
@@ -1890,16 +1891,20 @@ public class Fig_Space_ implements PlugIn {
                     this.providerPropertyEditors.put(key, select);
                     this.providerPropertiesPanel.add(createLabeledComboRow(label, select));
                     this.providerPropertiesPanel.add(Box.createVerticalStrut(4));
-                } else if (property.getType() == ProviderProperty.Type.FILE) {
+                } else if (property.getType() == ProviderProperty.Type.FILE
+                        || property.getType() == ProviderProperty.Type.DIRECTORY) {
                     JTextField field = createEditableField(value == null ? "" : value);
                     JButton browseButton = new JButton("Browse...");
                     browseButton.setMaximumSize(new Dimension(120, 28));
                     final String propertyKey = key;
+                    int selectionMode = property.getType() == ProviderProperty.Type.DIRECTORY
+                            ? JFileChooser.DIRECTORIES_ONLY : JFileChooser.FILES_ONLY;
                     browseButton.addActionListener(e ->
-                            chooseProviderFileAndRender(
+                            chooseProviderPathAndRender(
                                     propertyKey,
                                     field.getText() == null ? "" : field.getText().trim(),
-                                    field));
+                                    field,
+                                    selectionMode));
                     field.addActionListener(e ->
                             canvas.setSelectedFigurePanelCustomProperty(propertyKey, field.getText().trim()));
                     field.addFocusListener(new FocusAdapter() {
@@ -2022,10 +2027,28 @@ public class Fig_Space_ implements PlugIn {
 
             double xMm = canvas.xPixelToMm(dropPoint.x);
             double yMm = canvas.yPixelToMm(dropPoint.y);
-            double panelSizeMm = 50.0;
+            double panelSizeMm = DROPPED_PANEL_SIZE_MM;
             double gapMm = getNudgeStepMm();
-            int columnCount = (int) Math.ceil(Math.sqrt(droppedFiles.size()));
-            for (int index = 0; index < droppedFiles.size(); index++) {
+            int fileCount = droppedFiles.size();
+            int columnCount = (int) Math.ceil(Math.sqrt(fileCount));
+            InfiniteCanvas.FigurePanelItem page = canvas.findFigurePanelAt(xMm, yMm);
+            if (fileCount > 1 && canvas.isPage(page)) {
+                double usableWidthMm = page.widthMm - 2 * PAGE_DROP_MARGIN_MM;
+                double usableHeightMm = page.heightMm - 2 * PAGE_DROP_MARGIN_MM;
+                DroppedFileGrid grid = fitDroppedFileGrid(fileCount, usableWidthMm, usableHeightMm, gapMm);
+                if (grid.panelSizeMm < InfiniteCanvas.MIN_PANEL_SIZE_MM) {
+                    grid = fitDroppedFileGrid(fileCount, usableWidthMm, usableHeightMm, 0.0);
+                }
+                if (grid.panelSizeMm < InfiniteCanvas.MIN_PANEL_SIZE_MM) {
+                    return false;
+                }
+                xMm = page.xMm + PAGE_DROP_MARGIN_MM;
+                yMm = page.yMm + PAGE_DROP_MARGIN_MM;
+                columnCount = grid.columns;
+                panelSizeMm = grid.panelSizeMm;
+                gapMm = grid.gapMm;
+            }
+            for (int index = 0; index < fileCount; index++) {
                 File file = droppedFiles.get(index);
                 int column = index % columnCount;
                 int row = index / columnCount;
@@ -2038,6 +2061,52 @@ public class Fig_Space_ implements PlugIn {
                 renderSelectedPanelContent(provider, FIGUREJ_PANEL_TYPE, true);
             }
             return true;
+        }
+
+        private static DroppedFileGrid fitDroppedFileGrid(int fileCount, double widthMm, double heightMm,
+                double gapMm) {
+            int bestColumns = 1;
+            int bestImbalance = Integer.MAX_VALUE;
+            double bestSizeMm = 0.0;
+            double bestGapMm = gapMm;
+            for (int columns = 1; columns <= fileCount; columns++) {
+                int rows = 1 + (fileCount - 1) / columns;
+                double candidateGapMm = gapMm;
+                double spareWidthMm = widthMm - columns * DROPPED_PANEL_SIZE_MM;
+                double spareHeightMm = heightMm - rows * DROPPED_PANEL_SIZE_MM;
+                if (spareWidthMm >= 0.0 && spareHeightMm >= 0.0) {
+                    // Prefer 5 cm panels when a narrower gap makes them fit.
+                    if (columns > 1) {
+                        candidateGapMm = Math.min(candidateGapMm, spareWidthMm / (columns - 1));
+                    }
+                    if (rows > 1) {
+                        candidateGapMm = Math.min(candidateGapMm, spareHeightMm / (rows - 1));
+                    }
+                }
+                double widthPerPanelMm = (widthMm - (columns - 1) * candidateGapMm) / columns;
+                double heightPerPanelMm = (heightMm - (rows - 1) * candidateGapMm) / rows;
+                double sizeMm = Math.min(DROPPED_PANEL_SIZE_MM, Math.min(widthPerPanelMm, heightPerPanelMm));
+                int imbalance = Math.abs(columns - rows);
+                if (sizeMm > bestSizeMm || (sizeMm == bestSizeMm && imbalance < bestImbalance)) {
+                    bestColumns = columns;
+                    bestImbalance = imbalance;
+                    bestSizeMm = sizeMm;
+                    bestGapMm = candidateGapMm;
+                }
+            }
+            return new DroppedFileGrid(bestColumns, bestSizeMm, bestGapMm);
+        }
+
+        private static final class DroppedFileGrid {
+            private final int columns;
+            private final double panelSizeMm;
+            private final double gapMm;
+
+            private DroppedFileGrid(int columns, double panelSizeMm, double gapMm) {
+                this.columns = columns;
+                this.panelSizeMm = panelSizeMm;
+                this.gapMm = gapMm;
+            }
         }
 
         private String alphabeticPanelLabel(int zeroBasedIndex) {
@@ -2054,6 +2123,18 @@ public class Fig_Space_ implements PlugIn {
         private boolean applyDroppedFileLikeBrowse(String selectedPath) {
             if (selectedPath == null || selectedPath.trim().isEmpty()) {
                 return false;
+            }
+
+            InfiniteCanvas.FigurePanelItem panel = canvas.selectedFigurePanel;
+            if (panel != null && panel.linkGroupId > 0 && canvas.isLinkedImagePanel(panel)) {
+                FigureContentProvider provider = contentProviders.get(FIGUREJ_PANEL_TYPE);
+                if (provider == null) {
+                    return false;
+                }
+                double dpi = parsePositiveOrDefault(figureDpiField.getText(), DEFAULT_FIGURE_DPI);
+                figureDpiField.setText(formatCompact(dpi));
+                canvas.renderFigurePanelContent(panel, provider, FIGUREJ_PANEL_TYPE, dpi, false, selectedPath);
+                return true;
             }
 
             Object selectedType = this.panelTypeCombo.getSelectedItem();
@@ -2104,11 +2185,13 @@ public class Fig_Space_ implements PlugIn {
             return null;
         }
 
-        private void chooseProviderFileAndRender(String propertyKey, String currentPath, JTextField fieldToUpdate) {
+        private void chooseProviderPathAndRender(String propertyKey, String currentPath, JTextField fieldToUpdate,
+                int selectionMode) {
             if (propertyKey == null || propertyKey.trim().isEmpty()) {
                 return;
             }
             JFileChooser chooser = new JFileChooser();
+            chooser.setFileSelectionMode(selectionMode);
             if (currentPath != null && !currentPath.trim().isEmpty()) {
                 chooser.setSelectedFile(new File(currentPath.trim()));
             }
@@ -2294,7 +2377,7 @@ public class Fig_Space_ implements PlugIn {
                         consecutiveFailures++;
                         // Dedupe on the message: a permanently missing optional
                         // dependency must not repeat on every discovery pass.
-                        String message = "Fig_Space: skipping a content provider that could not be loaded: " + ex;
+                        String message = "FigSpace: skipping a content provider that could not be loaded: " + ex;
                         if (LOGGED_PROVIDER_FAILURES.add(message)) {
                             logDiscoveryIssue(message);
                         }
@@ -2308,12 +2391,12 @@ public class Fig_Space_ implements PlugIn {
                         }
                         providers.put(provider.getTypeName(), provider);
                     } catch (Throwable ex) {
-                        logDiscoveryIssue("Fig_Space: skipping content provider "
+                        logDiscoveryIssue("FigSpace: skipping content provider "
                                 + entry.type().getName() + ": " + ex);
                     }
                 }
             } catch (Throwable ex) {
-                logDiscoveryIssue("Fig_Space: content provider discovery failed: " + ex);
+                logDiscoveryIssue("FigSpace: content provider discovery failed: " + ex);
             }
         }
 
@@ -2492,7 +2575,7 @@ public class Fig_Space_ implements PlugIn {
                     if (isTextInputFocused()) {
                         return;
                     }
-                    canvas.copySelectedFigurePanel();
+                    canvas.copySelectedFigurePanels();
                 }
             });
 
@@ -2502,7 +2585,7 @@ public class Fig_Space_ implements PlugIn {
                     if (isTextInputFocused()) {
                         return;
                     }
-                    canvas.pasteCopiedFigurePanel(5.0, 5.0);
+                    canvas.pasteCopiedFigurePanels(5.0, 5.0);
                 }
             });
         }
@@ -2620,7 +2703,7 @@ public class Fig_Space_ implements PlugIn {
         private void clearFigureContents() {
             canvas.renderWaitOverlay.reset();
             copiedSourceRegion = null;
-            canvas.copiedFigurePanelState = null;
+            canvas.copiedFigurePanelStates.clear();
             canvas.copiedPanelLabelStyle = null;
             canvas.copiedDisplaySettings = null;
             canvas.copiedLutSettings = null;
@@ -2655,8 +2738,8 @@ public class Fig_Space_ implements PlugIn {
 
         private void saveToXml() {
             JFileChooser chooser = new JFileChooser();
-            chooser.setDialogTitle("Save Fig_Space XML");
-            chooser.setFileFilter(new FileNameExtensionFilter("Fig_Space XML (*.xml)", "xml"));
+            chooser.setDialogTitle("Save FigSpace XML");
+            chooser.setFileFilter(new FileNameExtensionFilter("FigSpace XML (*.xml)", "xml"));
 
             if (chooser.showSaveDialog(this) != JFileChooser.APPROVE_OPTION) {
                 return;
@@ -3362,8 +3445,8 @@ public class Fig_Space_ implements PlugIn {
 
             private void openFromXml() {
                 JFileChooser chooser = new JFileChooser();
-                chooser.setDialogTitle("Open Fig_Space XML");
-                chooser.setFileFilter(new FileNameExtensionFilter("Fig_Space XML (*.xml)", "xml"));
+                chooser.setDialogTitle("Open FigSpace XML");
+                chooser.setFileFilter(new FileNameExtensionFilter("FigSpace XML (*.xml)", "xml"));
 
                 if (chooser.showOpenDialog(this) != JFileChooser.APPROVE_OPTION) {
                     return;
@@ -4361,6 +4444,8 @@ public class Fig_Space_ implements PlugIn {
             private static final int DRAW_CREATE_THRESHOLD_PX = 4;
             private static final BufferedImage EMPTY_CANVAS_ROCKET = loadEmptyCanvasRocket();
             private static final List<String> REQUIRED_UPDATE_SITES = loadRequiredUpdateSites();
+            private static final String OMERO_INSTALL_GUIDE =
+                    "https://omero-guides.readthedocs.io/projects/fiji/en/latest/installation.html";
 
             private final RenderWaitOverlay renderWaitOverlay = new RenderWaitOverlay();
             private final List<Double> verticalGuidesMm = new ArrayList<>();
@@ -4401,7 +4486,7 @@ public class Fig_Space_ implements PlugIn {
             private SplitHandleHit activeSplitHandle;
             private int selectedGuideOrientation = 0;
             private int selectedGuideIndex = -1;
-            private FigurePanelState copiedFigurePanelState;
+            private final List<FigurePanelState> copiedFigurePanelStates = new ArrayList<>();
             private LabelStyle copiedPanelLabelStyle;
             private Double copiedPanelWidthMm;
             private Double copiedPanelHeightMm;
@@ -4415,6 +4500,9 @@ public class Fig_Space_ implements PlugIn {
             private LinkedViewUpdateListener linkedViewUpdateListener;
             private double labelCornerSnapThresholdMm = 1.0;
             private final Rectangle updateSitesLinkBounds = new Rectangle();
+            private final Rectangle omeroInstallLinkBounds = new Rectangle();
+            private final boolean omeroImageJInstalled = ij.IJ.getClassLoader()
+                    .getResource("org/openmicroscopy/shoola/MainIJPlugin.class") != null;
             private final Map<String, Boolean> updateSiteStatuses = new LinkedHashMap<>();
             private Object updateService;
 
@@ -4721,7 +4809,7 @@ public class Fig_Space_ implements PlugIn {
                     item.svgFragment = panel.svgFragment;
                     item.renderedImageWidthPx = panel.renderedImageWidthPx;
                     item.renderedImageHeightPx = panel.renderedImageHeightPx;
-                    item.linkGroupId = FIGUREJ_PANEL_TYPE.equals(item.typeName) ? panel.linkGroupId : 0;
+                    item.linkGroupId = isLinkedImagePanel(item) ? panel.linkGroupId : 0;
                     item.splitOrientation = panel.splitOrientation;
                     item.splitGapMm = panel.splitGapMm;
                     if (item.imageContent != null && (item.renderedImageWidthPx <= 0 || item.renderedImageHeightPx <= 0)) {
@@ -4786,11 +4874,18 @@ public class Fig_Space_ implements PlugIn {
                             return;
                         }
 
-                        if (!spacePanDown && figurePanels.isEmpty() && SwingUtilities.isLeftMouseButton(e)
-                                && updateSitesLinkBounds.contains(e.getPoint())) {
-                            ij.IJ.doCommand("Update...");
-                            e.consume();
-                            return;
+                        if (!spacePanDown && figurePanels.isEmpty() && SwingUtilities.isLeftMouseButton(e)) {
+                            if (omeroInstallLinkBounds.contains(e.getPoint())) {
+                                String error = ij.plugin.BrowserLauncher.open(OMERO_INSTALL_GUIDE);
+                                if (error != null && !error.isEmpty()) ij.IJ.error("OMERO.imagej", error);
+                                e.consume();
+                                return;
+                            }
+                            if (updateSitesLinkBounds.contains(e.getPoint())) {
+                                ij.IJ.doCommand("Update...");
+                                e.consume();
+                                return;
+                            }
                         }
 
                         if (SwingUtilities.isRightMouseButton(e) || e.isPopupTrigger()) {
@@ -5136,9 +5231,10 @@ public class Fig_Space_ implements PlugIn {
                     @Override
                     public void mouseMoved(MouseEvent e) {
                         reportMousePosition(e.getPoint());
-                        boolean overUpdateLink = figurePanels.isEmpty()
-                                && updateSitesLinkBounds.contains(e.getPoint());
-                        setCursor(overUpdateLink
+                        boolean overStartupLink = figurePanels.isEmpty()
+                                && (updateSitesLinkBounds.contains(e.getPoint())
+                                        || omeroInstallLinkBounds.contains(e.getPoint()));
+                        setCursor(overStartupLink
                                 ? Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
                                 : Cursor.getDefaultCursor());
                     }
@@ -5207,7 +5303,7 @@ public class Fig_Space_ implements PlugIn {
                     return;
                 }
 
-                String title = "Fig_Space";
+                String title = "FigSpace";
                 String subtitle = "The next version of FigureJ";
                 String[] instructions = {
                         "* Draw figure panels as rectangles",
@@ -5224,6 +5320,9 @@ public class Fig_Space_ implements PlugIn {
                 Font subtitleFont = originalFont.deriveFont(Font.ITALIC, 17f);
                 Font instructionFont = originalFont.deriveFont(Font.PLAIN, 16f);
                 Font updateSiteFont = originalFont.deriveFont(Font.PLAIN, 14f);
+                if (!omeroImageJInstalled) {
+                    titleBaseline -= 2 * (g2.getFontMetrics(updateSiteFont).getHeight() + 2);
+                }
 
                 g2.setColor(new Color(105, 105, 105));
                 g2.setFont(titleFont);
@@ -5252,6 +5351,23 @@ public class Fig_Space_ implements PlugIn {
                             centerX - instructionMetrics.stringWidth(instruction) / 2,
                             baseline);
                     baseline += lineSpacing;
+                }
+
+                if (!omeroImageJInstalled) {
+                    g2.setFont(updateSiteFont);
+                    FontMetrics metrics = g2.getFontMetrics();
+                    g2.setColor(new Color(190, 55, 55));
+                    String warning = "Install OMERO.imagej manually to use OMERO panels.";
+                    g2.drawString(warning, centerX - metrics.stringWidth(warning) / 2, baseline);
+                    baseline += metrics.getHeight() + 2;
+                    String link = "OMERO.imagej installation guide";
+                    int linkWidth = metrics.stringWidth(link);
+                    int linkX = centerX - linkWidth / 2;
+                    g2.drawString(link, linkX, baseline);
+                    g2.drawLine(linkX, baseline + 2, linkX + linkWidth, baseline + 2);
+                    omeroInstallLinkBounds.setBounds(linkX, baseline - metrics.getAscent(),
+                            linkWidth, metrics.getHeight() + 3);
+                    baseline += metrics.getHeight() + 2;
                 }
 
                 refreshUpdateSiteStatuses();
@@ -7610,11 +7726,7 @@ public class Fig_Space_ implements PlugIn {
                 if (selectedFigurePanel == null || key == null || key.trim().isEmpty()) {
                     return;
                 }
-                if (value == null || value.trim().isEmpty()) {
-                    selectedFigurePanel.customProperties.remove(key);
-                } else {
-                    selectedFigurePanel.customProperties.put(key, value.trim());
-                }
+                storeFigurePanelCustomProperty(selectedFigurePanel, key, value, true);
                 notifySelectionChanged();
                 repaint();
             }
@@ -7779,13 +7891,20 @@ public class Fig_Space_ implements PlugIn {
                     return;
                 }
 
-                if (value == null || value.trim().isEmpty()) {
-                    target.customProperties.remove(key);
-                } else {
-                    target.customProperties.put(key, value);
-                }
+                storeFigurePanelCustomProperty(target, key, value, false);
                 notifySelectionChanged();
                 repaint();
+            }
+
+            private void storeFigurePanelCustomProperty(FigurePanelItem panel, String key, String value,
+                    boolean trimValue) {
+                if (TextContentProvider.TYPE_NAME.equals(panel.typeName) && TextContentProvider.TEXT.equals(key)) {
+                    panel.customProperties.put(key, value == null ? "" : value);
+                } else if (value == null || value.trim().isEmpty()) {
+                    panel.customProperties.remove(key);
+                } else {
+                    panel.customProperties.put(key, trimValue ? value.trim() : value);
+                }
             }
 
             private boolean selectFigurePanelByItemId(int itemId) {
@@ -7892,15 +8011,14 @@ public class Fig_Space_ implements PlugIn {
 
             private void renderSelectedFigurePanelContent(FigureContentProvider provider, String typeName, double dpi,
                     boolean headlessViewFinder) {
-                if (selectedFigurePanel == null || provider == null) {
+                renderFigurePanelContent(selectedFigurePanel, provider, typeName, dpi, headlessViewFinder, null);
+            }
+
+            private void renderFigurePanelContent(FigurePanelItem targetPanel, FigureContentProvider provider,
+                    String typeName, double dpi, boolean headlessViewFinder, String droppedPath) {
+                if (targetPanel == null || provider == null || !targetPanel.childPanels.isEmpty()) {
                     return;
                 }
-
-                if (!selectedFigurePanel.childPanels.isEmpty()) {
-                    return;
-                }
-
-                final FigurePanelItem targetPanel = selectedFigurePanel;
 
                 int targetWidthPx = Math.max(1, (int) Math.round(targetPanel.widthMm / 25.4 * dpi));
                 int targetHeightPx = Math.max(1, (int) Math.round(targetPanel.heightMm / 25.4 * dpi));
@@ -7908,7 +8026,7 @@ public class Fig_Space_ implements PlugIn {
                         || (isOmeroPanel(targetPanel) && targetPanel.sourceRectCoords != null
                                 && !targetPanel.sourceRectCoords.trim().isEmpty());
                 if (!canReuseSourceRect && targetPanel.sourceRectCoords != null) {
-                    ij.IJ.log("Fig_Space: stored source region ignored (panel size changed since it"
+                    ij.IJ.log("FigSpace: stored source region ignored (panel size changed since it"
                             + " was validated); re-validate the crop to restore it.");
                 }
                 String sourceRectCoordsInput = canReuseSourceRect ? targetPanel.sourceRectCoords : null;
@@ -7922,6 +8040,10 @@ public class Fig_Space_ implements PlugIn {
                 String panelSourcePath = targetPanel.imageData != null
                         ? targetPanel.imageData.getFilePath()
                         : targetPanel.dataSource;
+                Map<String, String> properties = new LinkedHashMap<>(targetPanel.customProperties);
+                if (droppedPath != null) {
+                    properties.put(SOURCE_FILE_PROPERTY_KEY, droppedPath);
+                }
 
                 final Object[] input = {
                         targetPanel.xMm,
@@ -7934,7 +8056,7 @@ public class Fig_Space_ implements PlugIn {
                         typeName,
                             panelSourcePath,
                             sourceRectCoordsInput,
-                            new LinkedHashMap<>(targetPanel.customProperties),
+                            properties,
                             targetPanel.imageData == null ? new DataSource() : targetPanel.imageData.clone(),
                             headlessViewFinder
                 };
@@ -7983,6 +8105,9 @@ public class Fig_Space_ implements PlugIn {
                                 if (returnedProperties != null) {
                                     targetPanel.customProperties.putAll(returnedProperties);
                                 }
+                                if (droppedPath != null) {
+                                    targetPanel.customProperties.put(SOURCE_FILE_PROPERTY_KEY, droppedPath);
+                                }
                                 if (dataSource != null) {
                                     targetPanel.dataSource = dataSource;
                                 }
@@ -8009,14 +8134,18 @@ public class Fig_Space_ implements PlugIn {
                                     notifySelectionChanged();
                                 }
                                 repaint();
-                                if (!headlessViewFinder
+                                if (droppedPath != null) {
+                                    for (FigurePanelItem linkedPanel : applyDroppedSourceToLinkedPanels(targetPanel)) {
+                                        renderFigurePanelContent(linkedPanel, provider, typeName, dpi, true, null);
+                                    }
+                                } else if (!headlessViewFinder
                                         && targetPanel.linkGroupId > 0
                                         && isLinkedImagePanel(targetPanel)
                                         && linkedViewUpdateListener != null) {
                                     linkedViewUpdateListener.linkedViewUpdated(targetPanel.internalImageId);
                                 }
                             } else {
-                                System.err.println("Fig_Space render: provider returned no image for type " + typeName);
+                                System.err.println("FigSpace render: provider returned no image for type " + typeName);
                             }
                         });
                     } catch (Throwable ex) {
@@ -8803,39 +8932,52 @@ public class Fig_Space_ implements PlugIn {
             }
         }
 
-        private void copySelectedFigurePanel() {
-            if (selectedFigurePanel == null) {
+        private void copySelectedFigurePanels() {
+            if (selectedFigurePanels.isEmpty()) {
                 return;
             }
 
-            copiedFigurePanelState = new FigurePanelState(
-                    selectedFigurePanel.xMm,
-                    selectedFigurePanel.yMm,
-                    selectedFigurePanel.widthMm,
-                    selectedFigurePanel.heightMm,
-                    selectedFigurePanel.internalImageId,
-                    selectedFigurePanel.typeName,
-                    selectedFigurePanel.dataSource,
-                    selectedFigurePanel.sourceRectCoords,
-                    selectedFigurePanel.sourceRectPanelWidthMm,
-                    selectedFigurePanel.sourceRectPanelHeightMm,
-                    selectedFigurePanel.imageData == null ? new DataSource() : selectedFigurePanel.imageData.clone(),
-                    new LinkedHashMap<>(selectedFigurePanel.customProperties),
-                    duplicateBufferedImage(selectedFigurePanel.imageContent),
-                    selectedFigurePanel.labelText,
-                    selectedFigurePanel.labelOffsetXmm,
-                    selectedFigurePanel.labelOffsetYmm,
-                    selectedFigurePanel.labelFontName,
-                    selectedFigurePanel.labelFontStyle,
-                    selectedFigurePanel.labelFontSize,
-                    selectedFigurePanel.labelColorHex,
-                    selectedFigurePanel.svgFragment,
-                    selectedFigurePanel.renderedImageWidthPx,
-                    selectedFigurePanel.renderedImageHeightPx,
-                    selectedFigurePanel.linkGroupId,
-                    -1,
-                    selectedFigurePanel.splitOrientation,
-                    selectedFigurePanel.splitGapMm);
+            // Keep the original stacking order, regardless of selection order.
+            List<FigurePanelItem> panels = new ArrayList<>();
+            Map<FigurePanelItem, Integer> panelIndexes = new HashMap<>();
+            for (FigurePanelItem panel : figurePanels) {
+                if (selectedFigurePanels.contains(panel)) {
+                    panelIndexes.put(panel, panels.size());
+                    panels.add(panel);
+                }
+            }
+
+            copiedFigurePanelStates.clear();
+            for (FigurePanelItem panel : panels) {
+                copiedFigurePanelStates.add(new FigurePanelState(
+                        panel.xMm,
+                        panel.yMm,
+                        panel.widthMm,
+                        panel.heightMm,
+                        panel.internalImageId,
+                        panel.typeName,
+                        panel.dataSource,
+                        panel.sourceRectCoords,
+                        panel.sourceRectPanelWidthMm,
+                        panel.sourceRectPanelHeightMm,
+                        panel.imageData == null ? new DataSource() : panel.imageData.clone(),
+                        new LinkedHashMap<>(panel.customProperties),
+                        duplicateBufferedImage(panel.imageContent),
+                        panel.labelText,
+                        panel.labelOffsetXmm,
+                        panel.labelOffsetYmm,
+                        panel.labelFontName,
+                        panel.labelFontStyle,
+                        panel.labelFontSize,
+                        panel.labelColorHex,
+                        panel.svgFragment,
+                        panel.renderedImageWidthPx,
+                        panel.renderedImageHeightPx,
+                        panel.linkGroupId,
+                        panelIndexes.getOrDefault(panel.parentContainer, -1),
+                        panel.splitOrientation,
+                        panel.splitGapMm));
+            }
         }
 
         private boolean canHavePanelLabel(int panelItemId) {
@@ -8979,6 +9121,37 @@ public class Fig_Space_ implements PlugIn {
                     remaining.linkGroupId = 0;
                 }
             }
+        }
+
+        private List<FigurePanelItem> applyDroppedSourceToLinkedPanels(FigurePanelItem source) {
+            if (source.linkGroupId <= 0 || source.imageData == null) {
+                return Collections.emptyList();
+            }
+            String path = source.imageData.getFilePath();
+            if (path == null || path.trim().isEmpty()) {
+                return Collections.emptyList();
+            }
+            List<FigurePanelItem> targets = new ArrayList<>();
+            for (FigurePanelItem target : figurePanels) {
+                if (target == source || target.linkGroupId != source.linkGroupId
+                        || !isLinkedImagePanel(target) || !target.childPanels.isEmpty()) {
+                    continue;
+                }
+                target.typeName = FIGUREJ_PANEL_TYPE;
+                target.dataSource = path;
+                target.customProperties.put(SOURCE_FILE_PROPERTY_KEY, path);
+                if (target.imageData == null) {
+                    target.imageData = new DataSource();
+                }
+                assignDataSourcePath(target.imageData, path);
+                target.imageData.setExternalSource("");
+                target.imageData.setSelectedSerie(source.imageData.getSelectedSerie());
+                target.sourceRectCoords = source.sourceRectCoords;
+                target.sourceRectPanelWidthMm = target.widthMm;
+                target.sourceRectPanelHeightMm = target.heightMm;
+                targets.add(target);
+            }
+            return targets;
         }
 
         private List<Integer> applyViewGeometryToLinkedPanels(int sourcePanelId) {
@@ -9363,41 +9536,76 @@ public class Fig_Space_ implements PlugIn {
             return dimensions != null && dimensions.length >= 3 ? Math.max(0, dimensions[2]) : 0;
         }
 
-        private void pasteCopiedFigurePanel(double dxMm, double dyMm) {
-            if (copiedFigurePanelState == null) {
+        private void pasteCopiedFigurePanels(double dxMm, double dyMm) {
+            if (copiedFigurePanelStates.isEmpty()) {
                 return;
             }
 
-            FigurePanelItem pasted = new FigurePanelItem(
-                    copiedFigurePanelState.xMm + dxMm,
-                    copiedFigurePanelState.yMm + dyMm,
-                    copiedFigurePanelState.widthMm,
-                    copiedFigurePanelState.heightMm,
-                    allocatePanelInternalImageId());
-            pasted.typeName = copiedFigurePanelState.typeName;
-            pasted.dataSource = copiedFigurePanelState.dataSource;
-            pasted.sourceRectCoords = copiedFigurePanelState.sourceRectCoords;
-            pasted.sourceRectPanelWidthMm = copiedFigurePanelState.sourceRectPanelWidthMm;
-            pasted.sourceRectPanelHeightMm = copiedFigurePanelState.sourceRectPanelHeightMm;
-                pasted.imageData = copiedFigurePanelState.imageData == null
-                    ? new DataSource()
-                    : copiedFigurePanelState.imageData.clone();
-            pasted.customProperties = new LinkedHashMap<>(copiedFigurePanelState.customProperties);
-            pasted.imageContent = duplicateBufferedImage(copiedFigurePanelState.imageContent);
-                    pasted.labelText = copiedFigurePanelState.labelText;
-                    pasted.labelOffsetXmm = copiedFigurePanelState.labelOffsetXmm;
-                    pasted.labelOffsetYmm = copiedFigurePanelState.labelOffsetYmm;
-            pasted.labelFontName = copiedFigurePanelState.labelFontName;
-            pasted.labelFontStyle = copiedFigurePanelState.labelFontStyle;
-            pasted.labelFontSize = copiedFigurePanelState.labelFontSize;
-            pasted.labelColorHex = copiedFigurePanelState.labelColorHex;
-            pasted.svgFragment = copiedFigurePanelState.svgFragment;
-            pasted.renderedImageWidthPx = copiedFigurePanelState.renderedImageWidthPx;
-            pasted.renderedImageHeightPx = copiedFigurePanelState.renderedImageHeightPx;
-            pasted.linkGroupId = copiedFigurePanelState.linkGroupId;
+            int sourceLinkGroupId = copiedFigurePanelStates.get(0).linkGroupId;
+            boolean sharesLinkGroup = copiedFigurePanelStates.size() > 1 && sourceLinkGroupId > 0
+                    && copiedFigurePanelStates.stream().allMatch(state -> state.linkGroupId == sourceLinkGroupId);
+            int pastedLinkGroupId = sharesLinkGroup ? Math.max(nextLinkGroupId(), sourceLinkGroupId + 1) : 0;
 
-            figurePanels.add(pasted);
-            setSelectedFigurePanel(pasted);
+            List<FigurePanelItem> pastedPanels = new ArrayList<>();
+            List<Integer> pastedIds = new ArrayList<>();
+            for (FigurePanelState state : copiedFigurePanelStates) {
+                FigurePanelItem pasted = createPanelFromClipboard(state, dxMm, dyMm);
+                pasted.linkGroupId = sharesLinkGroup ? pastedLinkGroupId : state.linkGroupId;
+                pastedPanels.add(pasted);
+                pastedIds.add(pasted.internalImageId);
+            }
+            int activePanelId = pastedIds.get(0);
+            for (int i = 0; i < pastedPanels.size(); i++) {
+                FigurePanelState state = copiedFigurePanelStates.get(i);
+                FigurePanelItem child = pastedPanels.get(i);
+                if (state.parentPanelIndex >= 0) {
+                    FigurePanelItem parent = pastedPanels.get(state.parentPanelIndex);
+                    child.parentContainer = parent;
+                    parent.childPanels.add(child);
+                    parent.splitOrientation = copiedFigurePanelStates.get(state.parentPanelIndex).splitOrientation;
+                    parent.splitGapMm = copiedFigurePanelStates.get(state.parentPanelIndex).splitGapMm;
+                } else {
+                    activePanelId = child.internalImageId;
+                }
+            }
+            figurePanels.addAll(pastedPanels);
+
+            requestCanvasFocusForShortcuts();
+            if (previewMode) {
+                setPreviewMode(false);
+            }
+            restoreFigurePanelSelection(pastedIds, activePanelId);
+        }
+
+        private FigurePanelItem createPanelFromClipboard(FigurePanelState state, double dxMm, double dyMm) {
+            FigurePanelItem pasted = new FigurePanelItem(
+                    state.xMm + dxMm,
+                    state.yMm + dyMm,
+                    state.widthMm,
+                    state.heightMm,
+                    allocatePanelInternalImageId());
+            pasted.typeName = state.typeName;
+            pasted.dataSource = state.dataSource;
+            pasted.sourceRectCoords = state.sourceRectCoords;
+            pasted.sourceRectPanelWidthMm = state.sourceRectPanelWidthMm;
+            pasted.sourceRectPanelHeightMm = state.sourceRectPanelHeightMm;
+            pasted.imageData = state.imageData == null
+                    ? new DataSource()
+                    : state.imageData.clone();
+            pasted.customProperties = new LinkedHashMap<>(state.customProperties);
+            pasted.imageContent = duplicateBufferedImage(state.imageContent);
+            pasted.labelText = state.labelText;
+            pasted.labelOffsetXmm = state.labelOffsetXmm;
+            pasted.labelOffsetYmm = state.labelOffsetYmm;
+            pasted.labelFontName = state.labelFontName;
+            pasted.labelFontStyle = state.labelFontStyle;
+            pasted.labelFontSize = state.labelFontSize;
+            pasted.labelColorHex = state.labelColorHex;
+            pasted.svgFragment = state.svgFragment;
+            pasted.renderedImageWidthPx = state.renderedImageWidthPx;
+            pasted.renderedImageHeightPx = state.renderedImageHeightPx;
+
+            return pasted;
         }
 
         private int getChannelCountForPanel(int panelItemId) {
@@ -9460,20 +9668,23 @@ public class Fig_Space_ implements PlugIn {
                 return Collections.emptyList();
             }
 
+            int previousLinkGroupId = sourcePanel.linkGroupId;
+            int linkGroupId = nextLinkGroupId();
+            List<FigurePanelItem> copies = new ArrayList<>();
             List<Integer> createdIds = new ArrayList<>();
-            FigurePanelItem lastCreated = null;
             double safeGapMm = Math.max(0.0, gapMm);
             for (int channel = 1; channel <= channelCount; channel++) {
                 double copyXmm = sourcePanel.xMm + channel * (sourcePanel.widthMm + safeGapMm);
                 FigurePanelItem copy = duplicatePanelForChannel(sourcePanel, copyXmm, sourcePanel.yMm, channel,
                         channelCount);
-                figurePanels.add(copy);
+                copy.linkGroupId = linkGroupId;
+                copies.add(copy);
                 createdIds.add(copy.internalImageId);
-                lastCreated = copy;
             }
-            if (lastCreated != null) {
-                setSelectedFigurePanel(lastCreated);
-            }
+            sourcePanel.linkGroupId = linkGroupId;
+            figurePanels.addAll(copies);
+            dissolveSingletonLinkGroups(Collections.singleton(previousLinkGroupId));
+            setSelectedFigurePanel(copies.get(copies.size() - 1));
             repaint();
             return createdIds;
         }

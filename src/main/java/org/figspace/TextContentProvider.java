@@ -10,6 +10,8 @@ import ij.plugin.PlugIn;
 import java.awt.Dimension;
 import java.awt.Font;
 import java.awt.Graphics2D;
+import java.awt.geom.AffineTransform;
+import java.awt.geom.Rectangle2D;
 import java.awt.image.BufferedImage;
 import java.io.StringReader;
 import java.io.StringWriter;
@@ -27,16 +29,21 @@ import org.xml.sax.InputSource;
 /** Markdown laid out once in CSS pixels, then painted as editable SVG and canvas pixels. */
 public class TextContentProvider implements FigureContentProvider, PlugIn {
     public static final String TYPE_NAME = "Text";
+    static final String TEXT = "text";
     private static final String FAMILY = "text.fontFamily";
     private static final String SIZE = "text.fontSize";
     private static final String STYLE = "text.fontStyle";
+    private static final String COLOR = "text.color";
+    private static final String ORIENTATION = "text.orientation";
 
     public String getTypeName() { return TYPE_NAME; }
     public void run(String arg) { }
 
     public List<ProviderProperty> getCustomProperties() {
         return Arrays.asList(
-                new ProviderProperty("text", "Text (Markdown)", ProviderProperty.Type.TEXTAREA, "Text"),
+                new ProviderProperty(TEXT, "Text (Markdown)", ProviderProperty.Type.TEXTAREA, "Text"),
+                new ProviderProperty(COLOR, "Text color", ProviderProperty.Type.COLOR, "#000000"),
+                new ProviderProperty(ORIENTATION, "Orientation (degrees)", ProviderProperty.Type.TEXT, "0"),
                 new ProviderProperty(FAMILY, "Font", ProviderProperty.Type.HIDDEN, ""),
                 new ProviderProperty(SIZE, "Font size", ProviderProperty.Type.HIDDEN, ""),
                 new ProviderProperty(STYLE, "Font style", ProviderProperty.Type.HIDDEN, ""));
@@ -68,30 +75,50 @@ public class TextContentProvider implements FigureContentProvider, PlugIn {
         }
         if (properties.getOrDefault(FAMILY, "").isEmpty()
                 || properties.getOrDefault(SIZE, "").isEmpty()) properties.putAll(captureFont());
-        properties.putIfAbsent("text", "Text");
+        properties.putIfAbsent(TEXT, "Text");
         int width = Math.max(1, ((Number) input[5]).intValue());
         int height = Math.max(1, ((Number) input[6]).intValue());
         double dpi = ((Number) input[4]).doubleValue();
         double scale = dpi > 0 ? dpi / 96.0 : 1;
-        double cssWidth = width / scale, cssHeight = height / scale;
+        String color = properties.getOrDefault(COLOR, "#000000").trim();
+        if (!color.matches("#[0-9a-fA-F]{6}")) color = "#000000";
+        double angle = orientationRadians(properties.get(ORIENTATION));
+        AffineTransform rotation = AffineTransform.getRotateInstance(angle);
+        double layoutWidth = width;
+        double layoutHeight = height;
+        if (!autoSize && angle != 0.0) {
+            double cos = Math.abs(rotation.getScaleX());
+            double sin = Math.abs(rotation.getShearY());
+            if (sin > cos) {
+                layoutWidth = height;
+                layoutHeight = width;
+            }
+            // Fit the rotated layout rectangle inside the panel at the original font size.
+            double fit = Math.min(width / (cos * layoutWidth + sin * layoutHeight),
+                    height / (sin * layoutWidth + cos * layoutHeight));
+            layoutWidth *= fit;
+            layoutHeight *= fit;
+        }
         try {
             MutableDataSet options = new MutableDataSet();
             options.set(Parser.EXTENSIONS, Arrays.asList(TablesExtension.create(), StrikethroughExtension.create()));
             options.set(HtmlRenderer.SUPPRESS_HTML, true);
             String html = HtmlRenderer.builder(options).build().render(
-                    Parser.builder(options).build().parse(properties.get("text")));
+                    Parser.builder(options).build().parse(properties.get(TEXT)));
             int style = Integer.parseInt(properties.getOrDefault(STYLE, "0"));
             double size = Double.parseDouble(properties.get(SIZE));
             // ImageJ's font size is retained as points, independently of export DPI.
             String css = "body { " + (autoSize ? "display:table; " : "") + "margin:0; padding:0; font-family:'"
                     + properties.get(FAMILY).replace("\\", "\\\\").replace("'", "\\'")
                     + "'; font-size:" + size + "pt; font-weight:" + ((style & Font.BOLD) != 0 ? "bold" : "normal")
-                    + "; font-style:" + ((style & Font.ITALIC) != 0 ? "italic" : "normal") + "; line-height:1.25; color:#000; }"
+                    + "; font-style:" + ((style & Font.ITALIC) != 0 ? "italic" : "normal")
+                    + "; line-height:1.25; color:" + color + "; }"
                     + "p { margin:0 0 0.65em; } h1,h2,h3,h4,h5,h6 { margin:0 0 0.5em; }"
                     + "ul,ol { margin:0 0 0.65em; padding-left:2em; }"
                     + "blockquote { margin:0 0 0.65em 1em; padding-left:0.7em; border-left:2px solid #888; }"
                     + "code,pre { font-family:monospace; } pre { white-space:pre-wrap; padding:0.4em; }"
-                    + "del { text-decoration:line-through; } a { color:#0645ad; text-decoration:underline; }"
+                    + "del { text-decoration:line-through; } a { color:"
+                    + (properties.containsKey(COLOR) ? color : "#0645ad") + "; text-decoration:underline; }"
                     + "table { border-collapse:collapse; margin-bottom:0.65em; } th,td { border:1px solid #888; padding:0.25em; }";
             DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
             factory.setNamespaceAware(true);
@@ -113,23 +140,35 @@ public class TextContentProvider implements FigureContentProvider, PlugIn {
                             "http://www.w3.org/1999/xhtml", "body").item(0);
                     org.xhtmlrenderer.render.Box bodyBox = (org.xhtmlrenderer.render.Box)
                             renderer.getPanel().getRootBox().getElementBoxes(body).get(0);
-                    width = Math.max(1, (int) Math.ceil((bodyBox.getWidth() + 2) * scale));
-                    height = Math.max(1, (int) Math.ceil((bodyBox.getHeight() + 2) * scale));
-                    cssWidth = width / scale;
-                    cssHeight = height / scale;
+                    layoutWidth = Math.max(1, Math.ceil((bodyBox.getWidth() + 2) * scale));
+                    layoutHeight = Math.max(1, Math.ceil((bodyBox.getHeight() + 2) * scale));
+                    Rectangle2D bounds = rotation.createTransformedShape(
+                            new Rectangle2D.Double(0, 0, layoutWidth, layoutHeight)).getBounds2D();
+                    width = (int) Math.ceil(bounds.getWidth());
+                    height = (int) Math.ceil(bounds.getHeight());
                 } finally {
                     measuring.dispose();
                 }
             }
+            double cssWidth = layoutWidth / scale;
+            double cssHeight = layoutHeight / scale;
+            AffineTransform placement = AffineTransform.getTranslateInstance(width / 2.0, height / 2.0);
+            placement.concatenate(rotation);
+            placement.translate(-layoutWidth / 2.0, -layoutHeight / 2.0);
             BufferedImage image = new BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB);
             Graphics2D graphics = image.createGraphics();
             graphics.setRenderingHint(java.awt.RenderingHints.KEY_FRACTIONALMETRICS,
                     java.awt.RenderingHints.VALUE_FRACTIONALMETRICS_ON);
             graphics.setRenderingHint(java.awt.RenderingHints.KEY_TEXT_ANTIALIASING,
                     java.awt.RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
+            AffineTransform deviceTransform = graphics.getTransform();
             graphics.scale(scale, scale);
             renderer.layout(graphics, new Dimension(Math.max(1, (int) Math.floor(cssWidth)),
                     Math.max(1, (int) Math.ceil(cssHeight))));
+            graphics.setTransform(deviceTransform);
+            graphics.transform(placement);
+            graphics.scale(scale, scale);
+            graphics.clip(new Rectangle2D.Double(0, 0, cssWidth, cssHeight));
             renderer.render(graphics);
             graphics.dispose();
             Document svgDocument = factory.newDocumentBuilder().newDocument();
@@ -141,8 +180,9 @@ public class TextContentProvider implements FigureContentProvider, PlugIn {
                     java.awt.RenderingHints.VALUE_FRACTIONALMETRICS_ON);
             svg.setRenderingHint(java.awt.RenderingHints.KEY_TEXT_ANTIALIASING,
                     java.awt.RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
+            svg.transform(placement);
             svg.scale(scale, scale);
-            svg.clip(new java.awt.geom.Rectangle2D.Double(0, 0, cssWidth, cssHeight));
+            svg.clip(new Rectangle2D.Double(0, 0, cssWidth, cssHeight));
             renderer.render(svg);
             Element root = svg.getRoot();
             if (root.getElementsByTagNameNS("http://www.w3.org/2000/svg", "image").getLength() != 0)
@@ -150,7 +190,17 @@ public class TextContentProvider implements FigureContentProvider, PlugIn {
             root.setAttribute("viewBox", "0 0 " + width + " " + height);
             root.setAttribute("xmlns:inkscape", "http://www.inkscape.org/namespaces/inkscape");
             root.setAttribute("xml:space", "preserve");
-            appendLinks(renderer.getPanel().getRootBox(), root, svgDocument, scale, width, height);
+            Element links = svgDocument.createElementNS("http://www.w3.org/2000/svg", "g");
+            appendLinks(renderer.getPanel().getRootBox(), links, svgDocument, scale, layoutWidth, layoutHeight);
+            if (links.hasChildNodes()) {
+                if (!placement.isIdentity()) {
+                    double[] matrix = new double[6];
+                    placement.getMatrix(matrix);
+                    links.setAttribute("transform", "matrix(" + matrix[0] + " " + matrix[1] + " "
+                            + matrix[2] + " " + matrix[3] + " " + matrix[4] + " " + matrix[5] + ")");
+                }
+                root.appendChild(links);
+            }
             StringWriter writer = new StringWriter();
             svg.stream(root, writer, true, false);
             svg.dispose();
@@ -162,8 +212,17 @@ public class TextContentProvider implements FigureContentProvider, PlugIn {
         }
     }
 
+    private static double orientationRadians(String degrees) {
+        try {
+            double angle = Double.parseDouble(degrees == null ? "0" : degrees);
+            return Double.isFinite(angle) ? Math.toRadians(angle % 360.0) : 0.0;
+        } catch (NumberFormatException ignored) {
+            return 0.0;
+        }
+    }
+
     private static void appendLinks(org.xhtmlrenderer.render.Box box, Element root,
-            Document doc, double scale, int width, int height) {
+            Document doc, double scale, double width, double height) {
         Element source = box.getElement();
         if (source != null && "a".equals(source.getLocalName()) && source.hasAttribute("href")) {
             String href = source.getAttribute("href");

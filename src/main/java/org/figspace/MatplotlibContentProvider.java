@@ -67,6 +67,7 @@ public class MatplotlibContentProvider implements FigureContentProvider, PlugIn 
     @Override
     public List<ProviderProperty> getCustomProperties() {
         return Arrays.asList(
+                ApposeEnvironment.ENV_PROPERTY,
                 new ProviderProperty(KEY_CODE, "Code", ProviderProperty.Type.TEXTAREA, DEFAULT_CODE));
     }
 
@@ -91,13 +92,16 @@ public class MatplotlibContentProvider implements FigureContentProvider, PlugIn 
         debug("Target=" + panelW + "x" + panelH + ", DPI=" + figureDpi
                 + ", user code characters=" + userCode.length());
         try {
-            String envSpec = readTextResource(ENV_RESOURCE);
             String scriptTemplate = readTextResource(SCRIPT_RESOURCE);
             String script = scriptTemplate.replace("__USER_CODE__", indentCodeBlock(userCode, ""));
 
-            debug("Resources loaded; environment specification:\n" + envSpec
-                    + "Python template characters=" + scriptTemplate.length());
-            Environment env = getOrCreateEnvironment(envSpec);
+            debug("Python template characters=" + scriptTemplate.length());
+            Environment env = ApposeEnvironment.openExisting(customProperties);
+            if (env == null) {
+                String envSpec = readTextResource(ENV_RESOURCE);
+                debug("Environment specification:\n" + envSpec);
+                env = getOrCreateEnvironment(envSpec);
+            }
             debug("Environment ready; base=" + env.base() + ", binPaths=" + env.binPaths()
                     + ", launchArgs=" + env.launchArgs());
             Map<String, Object> inputs = new HashMap<String, Object>();

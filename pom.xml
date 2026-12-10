@@ -12,7 +12,7 @@
 
     <groupId>org.figspace</groupId>
     <artifactId>fig_space</artifactId>
-    <version>0.3.0</version>
+    <version>0.3.1</version>
     <name>FigSpace</name>
     <description>FigSpace: figure composition and content providers for Fiji.</description>
 

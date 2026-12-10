@@ -56,7 +56,7 @@ public class TextContentProviderTest {
             check(((BufferedImage) repeated[0]).getWidth() == 1000, "DPI raster scaling");
             saved.putAll(TextContentProvider.captureFont());
             check("24".equals(((Map<?, ?>) render(saved, 96)[2]).get("text.fontSize")), "Explicit font refresh");
-            saved.put("text", "");
+            saved.putAll(clearTextInCanvas());
             Object[] empty = render(saved, 96);
             BufferedImage blank = (BufferedImage) empty[0];
             for (int y = 0; y < blank.getHeight(); y++) {
@@ -82,10 +82,67 @@ public class TextContentProviderTest {
                     "Auto height scales with DPI");
             check(((BufferedImage) render(saved, 96)[0]).getWidth() == 500,
                     "Explicit rectangle keeps its width");
+            saved.put("text", "[Rotated text](https://example.com)");
+            saved.put("text.color", "#FF0000");
+            BufferedImage horizontal = autoSize(saved, 96);
+            saved.put("text.orientation", "90");
+            BufferedImage vertical = autoSize(saved, 96);
+            check(vertical.getWidth() == horizontal.getHeight() && vertical.getHeight() == horizontal.getWidth(),
+                    "Quarter turn swaps auto-sized dimensions");
+            Object[] rotated = new TextContentProvider().provide(new Object[] {
+                    0, 0, 1, 1, 96, vertical.getWidth(), vertical.getHeight(), "Text", null, null, saved });
+            String rotatedSvg = rotated[1].toString();
+            check(rotatedSvg.contains("<text") && rotatedSvg.contains("fill:red"),
+                    "Rotated SVG retains editable colored text");
+            check(rotatedSvg.contains("matrix(0.0 1.0 -1.0 0.0")
+                    && rotatedSvg.contains("xlink:href=\"https://example.com\""),
+                    "SVG link follows the quarter turn");
+            BufferedImage rotatedPreview = (BufferedImage) rotated[0];
+            boolean hasRedText = false;
+            for (int y = 0; y < rotatedPreview.getHeight(); y++) {
+                for (int x = 0; x < rotatedPreview.getWidth(); x++) {
+                    int pixel = rotatedPreview.getRGB(x, y);
+                    hasRedText |= (pixel >>> 24) > 0 && (pixel & 0xffffff) == 0xff0000;
+                }
+            }
+            check(hasRedText, "Rotated canvas preview contains colored text");
             System.out.println("TextContentProvider checks passed");
         } finally {
             TextRoi.setFont(original.getName(), original.getSize(), original.getStyle());
         }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, String> clearTextInCanvas() throws Exception {
+        Class<?> type = Class.forName("org.figspace.Fig_Space_$InfiniteCanvas");
+        var constructor = type.getDeclaredConstructor();
+        constructor.setAccessible(true);
+        Object canvas = constructor.newInstance();
+        var create = type.getDeclaredMethod("createRectAndSelect", double.class, double.class,
+                double.class, double.class);
+        create.setAccessible(true);
+        int id = (Integer) create.invoke(canvas, 0.0, 0.0, 20.0, 20.0);
+        var setType = type.getDeclaredMethod("setSelectedFigurePanelType", String.class);
+        setType.setAccessible(true);
+        setType.invoke(canvas, TextContentProvider.TYPE_NAME);
+        var selected = type.getDeclaredField("selectedFigurePanel");
+        selected.setAccessible(true);
+        Object panel = selected.get(canvas);
+        var customProperties = panel.getClass().getDeclaredField("customProperties");
+        customProperties.setAccessible(true);
+        Map<String, String> properties = (Map<String, String>) customProperties.get(panel);
+        var setInline = type.getDeclaredMethod("setSelectedFigurePanelCustomProperty", String.class, String.class);
+        setInline.setAccessible(true);
+        setInline.invoke(canvas, TextContentProvider.TEXT, "");
+        check("".equals(properties.get(TextContentProvider.TEXT)), "Inline editor preserves empty text");
+        setInline.invoke(canvas, TextContentProvider.TEXT, "  Markdown  ");
+        check("  Markdown  ".equals(properties.get(TextContentProvider.TEXT)), "Inline editor preserves Markdown spacing");
+        var setById = type.getDeclaredMethod("setFigurePanelCustomPropertyByItemId",
+                int.class, String.class, String.class);
+        setById.setAccessible(true);
+        setById.invoke(canvas, id, TextContentProvider.TEXT, "");
+        check("".equals(properties.get(TextContentProvider.TEXT)), "Editor preserves empty text");
+        return java.util.Collections.singletonMap(TextContentProvider.TEXT, properties.get(TextContentProvider.TEXT));
     }
 
     private static BufferedImage autoSize(Map<String, String> properties, int dpi) {

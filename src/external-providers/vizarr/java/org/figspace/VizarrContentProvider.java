@@ -64,6 +64,7 @@ public class VizarrContentProvider implements FigureContentProvider, PlugIn {
     public List<ProviderProperty> getCustomProperties() {
         return Arrays.asList(
                 new ProviderProperty(KEY_URL, "URL", ProviderProperty.Type.TEXT, DEFAULT_URL),
+                ApposeEnvironment.ENV_PROPERTY,
                 new ProviderProperty(KEY_SHOW_SETTINGS, "Show settings", ProviderProperty.Type.CHECKBOX, "true"),
                 new ProviderProperty(KEY_BACKGROUND_COLOR, "Background color", ProviderProperty.Type.COLOR, "#000000"),
                 new ProviderProperty(KEY_VIEW_STATE, "View state", ProviderProperty.Type.HIDDEN, ""));
@@ -84,7 +85,10 @@ public class VizarrContentProvider implements FigureContentProvider, PlugIn {
         String viewState = valueOrDefault(properties.get(KEY_VIEW_STATE), "");
 
         try {
-            Environment env = environment(readResource(ENV_RESOURCE));
+            Environment env = ApposeEnvironment.openExisting(properties);
+            if (env == null) {
+                env = environment(readResource(ENV_RESOURCE));
+            }
             Map<String, Object> inputs = new HashMap<String, Object>();
             inputs.put("sourceUrl", url);
             inputs.put("viewState", viewState);

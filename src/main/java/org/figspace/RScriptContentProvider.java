@@ -63,6 +63,7 @@ public class RScriptContentProvider implements FigureContentProvider, PlugIn {
     @Override
     public List<ProviderProperty> getCustomProperties() {
         return Arrays.asList(
+                ApposeEnvironment.ENV_PROPERTY,
                 new ProviderProperty(KEY_CODE, "Code", ProviderProperty.Type.TEXTAREA, DEFAULT_CODE));
     }
 
@@ -82,11 +83,13 @@ public class RScriptContentProvider implements FigureContentProvider, PlugIn {
         }
 
         try {
-            String envSpec = readTextResource(ENV_RESOURCE);
             String scriptTemplate = readTextResource(SCRIPT_RESOURCE);
             String script = scriptTemplate.replace("__USER_CODE__", indentCodeBlock(userCode, ""));
 
-            Environment env = getOrCreateEnvironment(envSpec);
+            Environment env = ApposeEnvironment.openExisting(customProperties);
+            if (env == null) {
+                env = getOrCreateEnvironment(readTextResource(ENV_RESOURCE));
+            }
             Map<String, Object> inputs = new HashMap<String, Object>();
             inputs.put("panelW", Integer.valueOf(panelW));
             inputs.put("panelH", Integer.valueOf(panelH));

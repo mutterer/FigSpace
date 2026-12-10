@@ -9,6 +9,7 @@ public final class ProviderProperty {
     public enum Type {
         TEXT,
         FILE,
+        DIRECTORY,
         CHECKBOX,
         SLIDER,
         SLIDER_NUMFIELD,

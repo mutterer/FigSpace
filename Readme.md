@@ -26,6 +26,10 @@ Item Properties, or click **Edit** to use the Editor. Click **Render** to update
 the panel. The Editor's Update action saves the text; its Render action also
 updates the canvas.
 
+Use **Text color** to choose a color and **Orientation (degrees)** to rotate
+the text within its panel. Positive angles rotate clockwise. Click **Render**
+to apply these settings to the canvas and SVG export.
+
 Text supports paragraphs, Markdown line breaks (two trailing spaces or a
 backslash), H1–H6 headings, bold, italic, strikethrough (`~~text~~`), ordered and
 unordered lists, nested lists, inline code, fenced code blocks, blockquotes,
@@ -153,13 +157,13 @@ Fits the figure panels into the viewport.
 ### Running and editing scripts
 
 1. Click **Editor** in the Fig_Space toolbar.
-2. Click **New FigScript Macro** to create a macro tab starting with `//@FigScript v=0.3.0` (using the running Fig_Space version).
+2. Click **New FigScript Macro** to create a macro tab starting with `//@FigScript v=0.3.1` (using the running Fig_Space version).
 3. Write your macro, then click **Run** immediately beside the New button.
 
 For example, open an image in ImageJ, then run:
 
 ```javascript
-//@FigScript v=0.3.0
+//@FigScript v=0.3.1
 panel = addPanel(0, 0, 60, 40);
 setPanelLabel(panel, "A");
 assignImage(panel);
