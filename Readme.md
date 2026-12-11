@@ -357,7 +357,10 @@ built by `scripts/build_and_deploy.sh`.
 Whole slides and other very large OMERO images are too big for a Fiji
 ImagePlus — even the virtual hyperstack has to materialize one full XY plane
 per view. The **Use BigDataViewer (huge images)** tickbox in Item Properties
-routes the interactive render through **BigDataViewer** instead. Tile sourcing
+routes the interactive render through **BigDataViewer** instead. Images whose
+single plane is larger than ~1 GiB are routed to BigDataViewer automatically,
+even without the tickbox (the server rejects planes over 2 GiB with an int
+overflow, and the client heap could not hold them anyway). Tile sourcing
 is delegated to the BIOP `bigdataviewer-image-loaders` library (the same
 machinery ABBA uses, provided by the **UNIGE-Biochem** update site — see the
 installation requirements below):

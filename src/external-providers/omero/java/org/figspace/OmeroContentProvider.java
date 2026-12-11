@@ -82,6 +82,15 @@ public class OmeroContentProvider implements FigureContentProvider {
 
     private static final int DEFAULT_PORT = 4064;
 
+    /**
+     * Largest full-resolution XY plane (in bytes) the regular viewer can
+     * handle: the server rejects planes over 2 GiB with an int overflow in
+     * its pixel buffer, and planes close to that limit would exhaust the
+     * client heap anyway. Larger planes are routed to the tile-based
+     * BigDataViewer path.
+     */
+    private static final long MAX_VIEWABLE_PLANE_BYTES = 1L << 30;
+
     // ImageJ preference keys (stored in the user's IJ_Prefs.txt, outside the
     // figure files). The password is deliberately never stored there or
     // anywhere else — see the session password cache below.
@@ -251,6 +260,14 @@ public class OmeroContentProvider implements FigureContentProvider {
             String pixelUnit = readPixelUnit(pixels);
 
             RenderOutcome outcome;
+            // A full-resolution XY plane larger than ~1 GiB cannot be viewed in
+            // the regular mode: the server rejects planes over 2 GiB (int
+            // overflow in its pixel buffer) and the client heap cannot hold
+            // them either. Such images are routed to the tile-based
+            // BigDataViewer path instead of failing with a cryptic
+            // "Converting Long ... to Integer is an overflow" server error.
+            final long planeBytes = planeBytes(pixels);
+            final boolean planeTooLarge = planeBytes > MAX_VIEWABLE_PLANE_BYTES;
             if (headless) {
                 int z = clamp((input != null ? input.getSlice() : 1) - 1, 0, pixels.getSizeZ() - 1);
                 int t = clamp((input != null ? input.getFrame() : 1) - 1, 0, pixels.getSizeT() - 1);
@@ -258,7 +275,26 @@ public class OmeroContentProvider implements FigureContentProvider {
                 log("OMERO provider: headless render (region="
                         + (sourceRect == null || sourceRect.isEmpty() ? "none" : "stored")
                         + ", panel=" + targetWidthPx + "x" + targetHeightPx + " px)");
-                if (useBdv && isBdvAvailable() && sourceRect != null && !sourceRect.isEmpty()) {
+                boolean useTileRender = (useBdv || planeTooLarge) && isBdvAvailable()
+                        && sourceRect != null && !sourceRect.isEmpty();
+                if (planeTooLarge && !isBdvAvailable()) {
+                    log("OMERO provider: the full image plane is " + gibibytes(planeBytes)
+                            + " GiB — too large to render without the tile-based viewer."
+                            + " Install the BigDataViewer update site and re-render.");
+                    return new Object[] { null };
+                }
+                if (planeTooLarge && (sourceRect == null || sourceRect.isEmpty())) {
+                    log("OMERO provider: the full image plane is " + gibibytes(planeBytes)
+                            + " GiB — headless re-renders need a stored region; open the"
+                            + " panel once with BigDataViewer to define one.");
+                    return new Object[] { null };
+                }
+                if (useTileRender) {
+                    if (planeTooLarge && !useBdv) {
+                        log("OMERO provider: the full image plane is " + gibibytes(planeBytes)
+                                + " GiB — rendering the stored region through the tile-based"
+                                + " viewer instead of a full-plane download.");
+                    }
                     outcome = bdvHeadlessRender(gateway, context, pixels, state, z, t, c, sourceRect,
                             targetWidthPx, targetHeightPx);
                 } else {
@@ -269,7 +305,20 @@ public class OmeroContentProvider implements FigureContentProvider {
                 log("OMERO provider: interactive render (BDV mode "
                         + (useBdv ? "ON" : "OFF")
                         + ", BigDataViewer " + (isBdvAvailable() ? "found" : "missing") + ").");
-                if (useBdv && isBdvAvailable()) {
+                if (planeTooLarge && !isBdvAvailable()) {
+                    log("OMERO provider: the full image plane is " + gibibytes(planeBytes)
+                            + " GiB — too large for the regular viewer. Install the"
+                            + " BigDataViewer update site (and tick 'Use BigDataViewer"
+                            + " (huge images)') to browse it.");
+                    return new Object[] { null };
+                }
+                if (planeTooLarge && !useBdv) {
+                    log("OMERO provider: the full image plane is " + gibibytes(planeBytes)
+                            + " GiB — too large for the regular viewer (the server rejects"
+                            + " planes over 2 GiB and the heap cannot hold them); opening"
+                            + " BigDataViewer instead.");
+                }
+                if (useBdv || planeTooLarge) {
                     outcome = bdvInteractiveRender(gateway, context, pixels, server, state,
                             input, sourceRect, targetWidthPx, targetHeightPx,
                             pixelWidth, pixelUnit);
@@ -733,6 +782,45 @@ public class OmeroContentProvider implements FigureContentProvider {
             return false;
         }
     }
+
+    /**
+     * Byte size of one full-resolution XY plane of a single channel. The
+     * server stores each channel as its own plane, so the channel count does
+     * not multiply the plane size.
+     */
+    private static long planeBytes(PixelsData pixels) {
+        String type = pixels.getPixelType() == null ? "uint8" : pixels.getPixelType().toLowerCase();
+        final int bytes;
+        switch (type) {
+            case "uint16":
+            case "int16":
+                bytes = 2;
+                break;
+            case "uint32":
+            case "int32":
+            case "float":
+                bytes = 4;
+                break;
+            case "double":
+            case "complex":
+            case "doublecomplex":
+                bytes = 8;
+                break;
+            case "uint8":
+            case "int8":
+            case "bool":
+            default:
+                bytes = 1;
+                break;
+        }
+        return (long) Math.max(1, pixels.getSizeX()) * Math.max(1, pixels.getSizeY()) * bytes;
+    }
+
+    /** Human-readable GiB value for log messages. */
+    private static String gibibytes(long bytes) {
+        return String.format(Locale.ROOT, "%.2f", bytes / 1073741824.0);
+    }
+
 
     /**
      * Interactive render through BigDataViewer: the image is browsed as lazy

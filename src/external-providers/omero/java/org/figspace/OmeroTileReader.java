@@ -463,34 +463,42 @@ final class OmeroTileReader {
                 engine.setActive(c2, c2 == c);
             }
             engine.setChannelWindow(c, channelLower[ c ], channelUpper[ c ]);
-            final PlaneDef def = new PlaneDef();
-            def.slice = 0; // XY plane
-            def.z = clampIndex(z, sizeZ);
-            def.t = clampIndex(t, sizeT);
-            def.region = new RegionDef(rx, ry, rw, rh);
-            def.stride = 1;
-            final int[] packed = engine.renderAsPackedInt(def);
-            if (packed == null || packed.length < rw * rh) {
-                return false;
-            }
+            // Render the region in horizontal strips: a single render call
+            // with a huge region (deep zoom-out of an image with a shallow or
+            // missing pyramid) overflows the server's int-sized pixel buffer
+            // ("Converting Long ... to Integer is an overflow").
+            final int stripRows = Math.max(1, ( int ) ( 64_000_000L / Math.max(1, rw) ));
             final double lower = channelLower[ c ];
             final double span = Math.max(1e-12, channelUpper[ c ] - lower);
-            for (int yy = 0; yy < rh; yy++) {
-                final int relY = offsetY + yy;
-                if (relY % step != 0) {
-                    continue;
+            for (int stripY = 0; stripY < rh; stripY += stripRows) {
+                final int rows = Math.min(stripRows, rh - stripY);
+                final PlaneDef def = new PlaneDef();
+                def.slice = 0; // XY plane
+                def.z = clampIndex(z, sizeZ);
+                def.t = clampIndex(t, sizeT);
+                def.region = new RegionDef(rx, ry + stripY, rw, rows);
+                def.stride = 1;
+                final int[] packed = engine.renderAsPackedInt(def);
+                if (packed == null || packed.length < rw * rows) {
+                    return false;
                 }
-                final int outRow = ( relY / step ) * outWidth;
-                final int srcRow = yy * rw;
-                for (int xx = 0; xx < rw; xx++) {
-                    final int relX = offsetX + xx;
-                    if (relX % step != 0) {
+                for (int yy = 0; yy < rows; yy++) {
+                    final int relY = offsetY + stripY + yy;
+                    if (relY % step != 0) {
                         continue;
                     }
-                    final int argb = packed[ srcRow + xx ];
-                    // Single active channel rendered white: red = intensity.
-                    final int intensity = ( argb >>> 16 ) & 0xff;
-                    out[ outRow + relX / step ] = lower + ( intensity / 255.0 ) * span;
+                    final int outRow = ( relY / step ) * outWidth;
+                    final int srcRow = yy * rw;
+                    for (int xx = 0; xx < rw; xx++) {
+                        final int relX = offsetX + xx;
+                        if (relX % step != 0) {
+                            continue;
+                        }
+                        final int argb = packed[ srcRow + xx ];
+                        // Single active channel rendered white: red = intensity.
+                        final int intensity = ( argb >>> 16 ) & 0xff;
+                        out[ outRow + relX / step ] = lower + ( intensity / 255.0 ) * span;
+                    }
                 }
             }
             if (!tileFailuresLogged) {
