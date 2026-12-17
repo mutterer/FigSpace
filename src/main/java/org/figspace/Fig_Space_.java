@@ -4501,8 +4501,8 @@ public class Fig_Space_ implements PlugIn {
             private double labelCornerSnapThresholdMm = 1.0;
             private final Rectangle updateSitesLinkBounds = new Rectangle();
             private final Rectangle omeroInstallLinkBounds = new Rectangle();
-            private final boolean omeroImageJInstalled = ij.IJ.getClassLoader()
-                    .getResource("org/openmicroscopy/shoola/MainIJPlugin.class") != null;
+            private final boolean omeroGatewayInstalled = ij.IJ.getClassLoader()
+                    .getResource("omero/gateway/Gateway.class") != null;
             private final Map<String, Boolean> updateSiteStatuses = new LinkedHashMap<>();
             private Object updateService;
 
@@ -4877,7 +4877,7 @@ public class Fig_Space_ implements PlugIn {
                         if (!spacePanDown && figurePanels.isEmpty() && SwingUtilities.isLeftMouseButton(e)) {
                             if (omeroInstallLinkBounds.contains(e.getPoint())) {
                                 String error = ij.plugin.BrowserLauncher.open(OMERO_INSTALL_GUIDE);
-                                if (error != null && !error.isEmpty()) ij.IJ.error("OMERO.imagej", error);
+                                if (error != null && !error.isEmpty()) ij.IJ.error("OMERO", error);
                                 e.consume();
                                 return;
                             }
@@ -5320,7 +5320,7 @@ public class Fig_Space_ implements PlugIn {
                 Font subtitleFont = originalFont.deriveFont(Font.ITALIC, 17f);
                 Font instructionFont = originalFont.deriveFont(Font.PLAIN, 16f);
                 Font updateSiteFont = originalFont.deriveFont(Font.PLAIN, 14f);
-                if (!omeroImageJInstalled) {
+                if (!omeroGatewayInstalled) {
                     titleBaseline -= 2 * (g2.getFontMetrics(updateSiteFont).getHeight() + 2);
                 }
 
@@ -5353,14 +5353,14 @@ public class Fig_Space_ implements PlugIn {
                     baseline += lineSpacing;
                 }
 
-                if (!omeroImageJInstalled) {
+                if (!omeroGatewayInstalled) {
                     g2.setFont(updateSiteFont);
                     FontMetrics metrics = g2.getFontMetrics();
                     g2.setColor(new Color(190, 55, 55));
-                    String warning = "Install OMERO.imagej manually to use OMERO panels.";
+                    String warning = "Install the OMERO-5.5-5.6 update site to use OMERO panels.";
                     g2.drawString(warning, centerX - metrics.stringWidth(warning) / 2, baseline);
                     baseline += metrics.getHeight() + 2;
-                    String link = "OMERO.imagej installation guide";
+                    String link = "OMERO installation guide";
                     int linkWidth = metrics.stringWidth(link);
                     int linkX = centerX - linkWidth / 2;
                     g2.drawString(link, linkX, baseline);

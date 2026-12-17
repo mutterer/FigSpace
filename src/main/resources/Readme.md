@@ -309,7 +309,7 @@ src/external-providers/
 - Validate inputs and fail gracefully (avoid throwing uncaught exceptions into UI flow).
 - Preserve backward compatibility for serialized custom property keys where possible.
 
-## OMERO provider (proof of concept)
+## OMERO provider
 
 The `OMERO` panel type loads panel content directly from an OMERO server at
 render time. It is a separate provider jar (`Fig_Space_OmeroProvider.jar`)
@@ -351,12 +351,83 @@ built by `scripts/build_and_deploy.sh`.
 - **Crop persistence**: after a viewfinder render, the source rectangle and
   plane selection are stored with the panel; re-renders (paste settings,
   split, duplicate, linked views) crop fresh OMERO data at the stored plane.
+- **Source Region** (panel right-click): **Get** copies the panel's crop in
+  source-image pixels; **Highlight** draws that rectangle onto another panel
+  of the same image (e.g. show where a zoom panel sits inside the overview).
+  Works between regular and BigDataViewer OMERO panels alike.
+
+### BigDataViewer panel mode (huge images)
+
+Whole slides and other very large OMERO images are too big for a Fiji
+ImagePlus — even the virtual hyperstack has to materialize one full XY plane
+per view. The **Use BigDataViewer (huge images)** tickbox in Item Properties
+routes the interactive render through **BigDataViewer** instead. Images whose
+single plane is larger than ~1 GiB are routed to BigDataViewer automatically,
+even without the tickbox (the server rejects planes over 2 GiB with an int
+overflow, and the client heap could not hold them anyway). Tile sourcing
+is delegated to the BIOP `bigdataviewer-image-loaders` library (the same
+machinery ABBA uses, provided by the **UNIGE-Biochem** update site — see the
+installation requirements below):
+the webclient URL of the image is turned into a multiscale SpimData whose
+raw-pixel store pool streams pyramid tiles over the OMERO Ice gateway.
+
+- The image opens in a BDV window sized to the panel aspect ratio. Only the
+  tiles covering the screen are downloaded, at the zoom-appropriate pyramid
+  level (server pyramid levels are used when present; ABBA's loader can also
+  client-side pyramidize single-level images).
+- **Double-clicking a BDV panel re-opens the viewer at the stored zoom level
+  and position** (the stored crop fills the window), so adjusting a selection
+  continues where the panel left off. New panels open on the whole image.
+- Pan/zoom to the area you want, then press **Enter** — the visible view
+  becomes the panel. **Esc** (or closing the window) cancels.
+- The visible view is re-rendered from OMERO tiles at the pyramid level you
+  were looking at, with the per-channel colors and display windows taken from
+  the BDV display (adjust them with BDV's brightness dialog). No full plane is
+  ever downloaded, whatever the image size. The captured rectangle is trimmed
+  to the panel aspect ratio, so BDV's letterbox margins never end up in the
+  panel.
+- The panel renderer measures the server pyramid levels directly on the pixel
+  store (the ordering of OMERO's resolution-description list has differed
+  between server versions), so the confirmed view and the re-rendered panel
+  always cover the same image region at every zoom.
+- Headless re-renders (paste settings, split channels, linked panels,
+  duplicates) fetch only the stored crop region, at a pyramid level derived
+  from the crop-to-panel ratio.
+- Channels shown/hidden in BDV (checkbox list or number keys) are captured as
+  the panel's active channels; split-channel and copy/paste display settings
+  workflows keep working on BDV panels.
+
+Limitations:
+- The captured selection is the whole visible view (no rotatable viewfinder
+  inside BDV; use the regular OMERO mode for rotated selections).
+- Z/T are fixed to the panel's plane while browsing (WSI images are 2D anyway).
+- Images without server-side pyramid levels synthesize 2x/4x/8x coarse levels
+  client-side; fully zoomed-out views of such images are slower and the OMERO
+  `FindPyramids` command (or OME-Zarr import) is the proper fix.
 
 ### Requirements
-- The **OMERO.imagej** plugin must be installed in Fiji (a jar named
-  `omero_ij-*-all.jar` in `Fiji/plugins`). It bundles the OMERO Java gateway
-  used by this provider. The build locates it automatically; override with
-  `OMERO_IJ_JAR=/path/to/omero_ij-5.8.6-all.jar` if it lives elsewhere.
+- The **OMERO-5.5-5.6** update site must be installed in Fiji for **all**
+  OMERO panels (Help ▸ Update ▸ Manage update sites, tick it, then restart
+  Fiji). It provides the OMERO Java gateway (`omero-gateway`, `omero-blitz`,
+  Ice, … installed in `Fiji/jars`) the provider talks to, together with the
+  ImageJ↔OMERO integration (`imagej-omero`). The legacy OMERO.imagej plugin
+  (`omero_ij-*-all.jar`) is not needed anymore — remove it if it is still
+  installed, so only the update site's gateway is on the classpath.
+- The **BigDataViewer** panel mode additionally needs the **UNIGE-Biochem**
+  update site (`https://sites.imagej.net/UNIGE-Biochem/`), which provides the
+  BIOP libraries the BDV tile sourcing is built on
+  (`bigdataviewer-image-loaders`, `ijp-kheops`, BDV-Playground; the same ABBA
+  machinery).
+  The BigDataViewer libraries themselves are part of current Fiji — they are
+  not an update site, and FigSpace requires a recent Fiji anyway (its
+  Appose-based machinery does not exist in older versions) — so there is
+  nothing else to install for BDV.
+  Without OMERO-5.5-5.6, OMERO panels cannot render (the error names the
+  missing OMERO class); without UNIGE-Biochem, the BDV tickbox falls back to
+  the regular OMERO viewer (the log names the missing dependency).
+  FigSpace's empty canvas lists these sites as (active)/(missing) with a
+  one-click **Activate missing update sites** link, and shows a dedicated
+  hint when the OMERO gateway itself is missing.
 
 ### Metadata panels (omero-figure style)
 Set **Content** in Item Properties to render OMERO metadata instead of the
@@ -395,6 +466,7 @@ Supporting properties:
 | User name | OMERO user name. |
 | Image ID | Numeric OMERO image ID. |
 | Scalebar | Scale bar length; empty hides it. Calibrated with the image's physical pixel size when available. |
+| Use BigDataViewer (huge images) | Browse and confirm the panel through BigDataViewer instead of the virtual hyperstack. Images whose single plane exceeds ~1 GiB use it automatically. |
 
 There are no baked-in server/user/ID values. The connection values you use
 are remembered **per Fiji installation in the ImageJ preferences**
@@ -424,7 +496,9 @@ by future panels, sessions, and the login dialog.
 
 Notes and limitations:
 - The virtual hyperstack fetches planes on demand while the viewfinder window
-  is open; very large planes take a moment to arrive on first visit.
+  is open; very large planes take a moment to arrive on first visit. Planes
+  over ~1 GiB cannot be fetched at all — such images are routed to the
+  BigDataViewer panel mode automatically (see above).
 - Pasted LUTs are applied by FigSpace's Base64 LUT-table convention; OMERO
   lookup-table names configured on the server are approximated by their
   channel colors.
@@ -438,10 +512,11 @@ Image provider. The panel datasource is recorded as
 ### OMERO.imagej vs ImageJ-OMERO
 Two official ImageJ/OMERO integrations exist:
 
-- **OMERO.imagej** (`omero_ij`, used by this POC): ImageJ1-based, maintained by
-  the OMERO team, no update site. It bundles the OMERO Java gateway, so a
-  provider only needs the single `omero_ij-*-all.jar` dependency, and its
-  gateway API (`omero.gateway.*`) is a small synchronous client API.
+- **OMERO.imagej** (`omero_ij`, legacy): ImageJ1-based, maintained by
+  the OMERO team, no update site. It bundles the OMERO Java gateway, and its
+  gateway API (`omero.gateway.*`) is a small synchronous client API. FigSpace
+  used to require this plugin; the gateway now comes from the OMERO-5.5-5.6
+  update site instead, so the plugin is no longer needed.
 - **ImageJ-OMERO** (`net.imagej:imagej-omero`): ImageJ2-based, maintained by the
   ImageJ team, distributed through the `OMERO-5.x` update sites. It downloads
   complete 5-D images as ImgLib2 `Dataset`s with pixels loaded on demand and
@@ -449,6 +524,5 @@ Two official ImageJ/OMERO integrations exist:
   access to large 5-D data, update-site distribution) but requires installing
   the OMERO update site plus its Ice/OMERO dependencies in Fiji.
 
-If the POC proves useful, migrating the provider to ImageJ-OMERO (or using the
-OMERO.gateway thumbnail service through the update site) is the suggested
-follow-up.
+A suggested follow-up is migrating the provider to ImageJ-OMERO (or using the
+OMERO.gateway thumbnail service through the update site).

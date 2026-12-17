@@ -424,27 +424,42 @@ if [[ -d "$THREEDSCRIPT_PROVIDER_SRC_DIR" ]] \
   echo "Deployed: $IMAGEJ_PLUGINS_DIR/$THREEDSCRIPT_PROVIDER_JAR_NAME"
 fi
 
-# The OMERO provider compiles against the OMERO gateway bundled with the
-# OMERO.imagej plugin jar (omero_ij-*-all.jar) deployed in the Fiji plugins
-# directory. Override its location with OMERO_IJ_JAR if needed.
+# The OMERO provider compiles against the OMERO Java gateway, provided by the
+# **OMERO-5.5-5.6** Fiji update site (jars/omero-gateway*.jar and friends,
+# installed next to the other Fiji jars). The legacy OMERO.imagej plugin jar
+# (omero_ij-*-all.jar in the plugins directory) is only used as a fallback for
+# setups without the update site; override its location with OMERO_IJ_JAR.
 if [[ -d "$OMERO_PROVIDER_SRC_DIR" ]] \
   && find "$OMERO_PROVIDER_SRC_DIR" -name "*.java" -type f | grep -q .; then
-  omero_ij_jar="${OMERO_IJ_JAR:-}"
-  if [[ -z "$omero_ij_jar" || ! -f "$omero_ij_jar" ]]; then
-    omero_ij_jar="$(find "$IMAGEJ_PLUGINS_DIR" -maxdepth 1 -type f -name 'omero_ij-*-all.jar' 2>/dev/null | sort -V | tail -n 1 || true)"
+  omero_gateway_jar=""
+  if [[ -n "$FIJI_JARS_DIR" && -d "$FIJI_JARS_DIR" ]]; then
+    omero_gateway_jar="$(find "$FIJI_JARS_DIR" -maxdepth 1 -type f -name 'omero-gateway*.jar' 2>/dev/null | sort -V | tail -n 1 || true)"
   fi
-  if [[ -z "$omero_ij_jar" || ! -f "$omero_ij_jar" ]] && [[ -n "$FIJI_JARS_DIR" && -d "$FIJI_JARS_DIR" ]]; then
-    omero_ij_jar="$(find "$FIJI_JARS_DIR" -maxdepth 1 -type f -name 'omero_ij*.jar' 2>/dev/null | sort -V | tail -n 1 || true)"
+  if [[ -z "$omero_gateway_jar" ]]; then
+    # Fallback: the gateway bundled with the legacy OMERO.imagej plugin jar.
+    omero_ij_jar="${OMERO_IJ_JAR:-}"
+    if [[ -z "$omero_ij_jar" || ! -f "$omero_ij_jar" ]]; then
+      omero_ij_jar="$(find "$IMAGEJ_PLUGINS_DIR" -maxdepth 1 -type f -name 'omero_ij-*-all.jar' 2>/dev/null | sort -V | tail -n 1 || true)"
+    fi
+    if [[ -n "$omero_ij_jar" && -f "$omero_ij_jar" ]]; then
+      omero_gateway_jar="$omero_ij_jar"
+    fi
   fi
-  if [[ -z "$omero_ij_jar" || ! -f "$omero_ij_jar" ]]; then
-    echo "Skipping OMERO provider: no OMERO.imagej jar (omero_ij-*-all.jar) found." >&2
-    echo "Install OMERO.imagej into $IMAGEJ_PLUGINS_DIR or set OMERO_IJ_JAR." >&2
+  if [[ -z "$omero_gateway_jar" ]]; then
+    echo "Skipping OMERO provider: no OMERO Java gateway found." >&2
+    echo "Install the OMERO-5.5-5.6 update site in Fiji (provides jars/omero-gateway*.jar)," >&2
+    echo "or install the legacy OMERO.imagej plugin (omero_ij-*-all.jar) / set OMERO_IJ_JAR." >&2
   else
-    echo "Using OMERO gateway jar: $omero_ij_jar"
+    echo "Using OMERO gateway: $(basename "$omero_gateway_jar")"
     rm -rf "$OMERO_PROVIDER_CLASSES_DIR"
     mkdir -p "$OMERO_PROVIDER_CLASSES_DIR"
 
-    omero_compile_cp="$COMPILE_CP:$PROJECT_DIR/target/classes:$omero_ij_jar"
+    # BigDataViewer / imglib2 come from the Fiji jars directory (the OMERO BDV
+    # panel mode compiles against them the same way the BVB provider does).
+    omero_compile_cp="$COMPILE_CP:$PROJECT_DIR/target/classes:$omero_gateway_jar"
+    if [[ -n "$FIJI_JARS_DIR" && -d "$FIJI_JARS_DIR" ]]; then
+      omero_compile_cp="$omero_compile_cp:$FIJI_JARS_DIR/*"
+    fi
     find "$OMERO_PROVIDER_SRC_DIR" -name "*.java" -type f -print0 \
       | xargs -0 javac -encoding UTF-8 --release 11 -cp "$omero_compile_cp" -d "$OMERO_PROVIDER_CLASSES_DIR"
 

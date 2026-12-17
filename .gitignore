@@ -13,3 +13,6 @@ target/
 
 # Local documentation drafts
 /docs/
+
+# Issue repro material (large example figures/screenshots)
+issues/

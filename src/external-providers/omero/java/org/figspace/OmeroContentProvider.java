@@ -78,8 +78,18 @@ public class OmeroContentProvider implements FigureContentProvider {
     private static final String KEY_USERNAME = "username";
     private static final String KEY_IMAGE_ID = "imageId";
     private static final String KEY_SCALEBAR = "scalebar_size";
+    private static final String KEY_USE_BDV = "use_bdv";
 
     private static final int DEFAULT_PORT = 4064;
+
+    /**
+     * Largest full-resolution XY plane (in bytes) the regular viewer can
+     * handle: the server rejects planes over 2 GiB with an int overflow in
+     * its pixel buffer, and planes close to that limit would exhaust the
+     * client heap anyway. Larger planes are routed to the tile-based
+     * BigDataViewer path.
+     */
+    private static final long MAX_VIEWABLE_PLANE_BYTES = 1L << 30;
 
     // ImageJ preference keys (stored in the user's IJ_Prefs.txt, outside the
     // figure files). The password is deliberately never stored there or
@@ -156,7 +166,9 @@ public class OmeroContentProvider implements FigureContentProvider {
                         trim(prefGet(PREF_USERNAME))),
                 new ProviderProperty(KEY_IMAGE_ID, "Image ID", ProviderProperty.Type.TEXT,
                         trim(prefGet(PREF_IMAGE_ID))),
-                new ProviderProperty(KEY_SCALEBAR, "Scalebar", ProviderProperty.Type.SLIDER_NUMFIELD, ""));
+                new ProviderProperty(KEY_SCALEBAR, "Scalebar", ProviderProperty.Type.SLIDER_NUMFIELD, ""),
+                new ProviderProperty(KEY_USE_BDV, "Use BigDataViewer (huge images)",
+                        ProviderProperty.Type.CHECKBOX, "false"));
     }
 
     @Override
@@ -171,6 +183,8 @@ public class OmeroContentProvider implements FigureContentProvider {
                 ? trim((String) panelProperties[9])
                 : "";
         Map<String, String> props = extractCustomProperties(panelProperties);
+        final boolean useBdv = props.containsKey(KEY_USE_BDV)
+                && Boolean.parseBoolean(trim(props.get(KEY_USE_BDV)));
         DataSource input = panelProperties.length > 11 && panelProperties[11] instanceof DataSource
                 ? (DataSource) panelProperties[11]
                 : null;
@@ -246,6 +260,14 @@ public class OmeroContentProvider implements FigureContentProvider {
             String pixelUnit = readPixelUnit(pixels);
 
             RenderOutcome outcome;
+            // A full-resolution XY plane larger than ~1 GiB cannot be viewed in
+            // the regular mode: the server rejects planes over 2 GiB (int
+            // overflow in its pixel buffer) and the client heap cannot hold
+            // them either. Such images are routed to the tile-based
+            // BigDataViewer path instead of failing with a cryptic
+            // "Converting Long ... to Integer is an overflow" server error.
+            final long planeBytes = planeBytes(pixels);
+            final boolean planeTooLarge = planeBytes > MAX_VIEWABLE_PLANE_BYTES;
             if (headless) {
                 int z = clamp((input != null ? input.getSlice() : 1) - 1, 0, pixels.getSizeZ() - 1);
                 int t = clamp((input != null ? input.getFrame() : 1) - 1, 0, pixels.getSizeT() - 1);
@@ -253,11 +275,57 @@ public class OmeroContentProvider implements FigureContentProvider {
                 log("OMERO provider: headless render (region="
                         + (sourceRect == null || sourceRect.isEmpty() ? "none" : "stored")
                         + ", panel=" + targetWidthPx + "x" + targetHeightPx + " px)");
-                outcome = headlessRender(gateway, context, pixels, state, z, t, c, sourceRect,
-                        targetWidthPx, targetHeightPx);
+                boolean useTileRender = (useBdv || planeTooLarge) && isBdvAvailable()
+                        && sourceRect != null && !sourceRect.isEmpty();
+                if (planeTooLarge && !isBdvAvailable()) {
+                    log("OMERO provider: the full image plane is " + gibibytes(planeBytes)
+                            + " GiB — too large to render without the tile-based viewer."
+                            + " Install the BigDataViewer update site and re-render.");
+                    return new Object[] { null };
+                }
+                if (planeTooLarge && (sourceRect == null || sourceRect.isEmpty())) {
+                    log("OMERO provider: the full image plane is " + gibibytes(planeBytes)
+                            + " GiB — headless re-renders need a stored region; open the"
+                            + " panel once with BigDataViewer to define one.");
+                    return new Object[] { null };
+                }
+                if (useTileRender) {
+                    if (planeTooLarge && !useBdv) {
+                        log("OMERO provider: the full image plane is " + gibibytes(planeBytes)
+                                + " GiB — rendering the stored region through the tile-based"
+                                + " viewer instead of a full-plane download.");
+                    }
+                    outcome = bdvHeadlessRender(gateway, context, pixels, state, z, t, c, sourceRect,
+                            targetWidthPx, targetHeightPx);
+                } else {
+                    outcome = headlessRender(gateway, context, pixels, state, z, t, c, sourceRect,
+                            targetWidthPx, targetHeightPx);
+                }
             } else {
-                outcome = interactiveRender(gateway, context, pixels, state, input, sourceRect,
-                        targetWidthPx, targetHeightPx, pixelWidth, pixelUnit);
+                log("OMERO provider: interactive render (BDV mode "
+                        + (useBdv ? "ON" : "OFF")
+                        + ", BigDataViewer " + (isBdvAvailable() ? "found" : "missing") + ").");
+                if (planeTooLarge && !isBdvAvailable()) {
+                    log("OMERO provider: the full image plane is " + gibibytes(planeBytes)
+                            + " GiB — too large for the regular viewer. Install the"
+                            + " BigDataViewer update site (and tick 'Use BigDataViewer"
+                            + " (huge images)') to browse it.");
+                    return new Object[] { null };
+                }
+                if (planeTooLarge && !useBdv) {
+                    log("OMERO provider: the full image plane is " + gibibytes(planeBytes)
+                            + " GiB — too large for the regular viewer (the server rejects"
+                            + " planes over 2 GiB and the heap cannot hold them); opening"
+                            + " BigDataViewer instead.");
+                }
+                if (useBdv || planeTooLarge) {
+                    outcome = bdvInteractiveRender(gateway, context, pixels, server, state,
+                            input, sourceRect, targetWidthPx, targetHeightPx,
+                            pixelWidth, pixelUnit);
+                } else {
+                    outcome = interactiveRender(gateway, context, pixels, state, input, sourceRect,
+                            targetWidthPx, targetHeightPx, pixelWidth, pixelUnit);
+                }
             }
             if (outcome == null || outcome.image == null) {
                 return new Object[] { null };
@@ -701,6 +769,228 @@ public class OmeroContentProvider implements FigureContentProvider {
             }
         }
         return new RenderOutcome(scaleToFill(full, targetWidthPx, targetHeightPx), "", null, null, z, t, channel);
+    }
+
+    /** True when the BigDataViewer classes are on the classpath. */
+    private boolean isBdvAvailable() {
+        try {
+            Class.forName("bdv.util.BdvFunctions");
+            return true;
+        } catch (Throwable ex) {
+            log("OMERO provider: BigDataViewer classes not found (install the BigDataViewer "
+                    + "and BigDataViewer Support update sites); using the ImageJ viewer instead.");
+            return false;
+        }
+    }
+
+    /**
+     * Byte size of one full-resolution XY plane of a single channel. The
+     * server stores each channel as its own plane, so the channel count does
+     * not multiply the plane size.
+     */
+    private static long planeBytes(PixelsData pixels) {
+        String type = pixels.getPixelType() == null ? "uint8" : pixels.getPixelType().toLowerCase();
+        final int bytes;
+        switch (type) {
+            case "uint16":
+            case "int16":
+                bytes = 2;
+                break;
+            case "uint32":
+            case "int32":
+            case "float":
+                bytes = 4;
+                break;
+            case "double":
+            case "complex":
+            case "doublecomplex":
+                bytes = 8;
+                break;
+            case "uint8":
+            case "int8":
+            case "bool":
+            default:
+                bytes = 1;
+                break;
+        }
+        return (long) Math.max(1, pixels.getSizeX()) * Math.max(1, pixels.getSizeY()) * bytes;
+    }
+
+    /** Human-readable GiB value for log messages. */
+    private static String gibibytes(long bytes) {
+        return String.format(Locale.ROOT, "%.2f", bytes / 1073741824.0);
+    }
+
+
+    /**
+     * Interactive render through BigDataViewer: the image is browsed as lazy
+     * OMERO tiles (per resolution level) and the visible view at confirmation
+     * becomes the panel content. When the panel already has a stored view, the
+     * BDV window opens at the stored zoom level and position. No full plane is
+     * ever downloaded.
+     */
+    private RenderOutcome bdvInteractiveRender(Gateway gateway, SecurityContext context, PixelsData pixels,
+            String server, ChannelState state, DataSource input, String previousSourceRect,
+            int targetWidthPx, int targetHeightPx, double pixelWidth, String pixelUnit) {
+        // Restore the stored plane when the panel already has one; otherwise
+        // open at the server's default plane.
+        boolean hasStoredPlane = input != null
+                && trim(input.getFilePath()).startsWith("omero://");
+        int z = clamp(hasStoredPlane ? input.getSlice() - 1 : state.defaultZ,
+                0, Math.max(0, pixels.getSizeZ() - 1));
+        int t = clamp(hasStoredPlane ? input.getFrame() - 1 : state.defaultT,
+                0, Math.max(0, pixels.getSizeT() - 1));
+        int channel = clamp(hasStoredPlane ? input.getChannel() - 1 : 0,
+                0, Math.max(0, state.channelCount - 1));
+
+        final int[] colors = new int[ state.channelCount ];
+        final double[] windowsMin = new double[ state.channelCount ];
+        final double[] windowsMax = new double[ state.channelCount ];
+        for (int c = 0; c < state.channelCount; c++) {
+            final int[] col = state.colors[ c ] != null ? state.colors[ c ] : new int[] { 255, 255, 255 };
+            colors[ c ] = ( 0xff << 24 ) | ( col[ 0 ] << 16 ) | ( col[ 1 ] << 8 ) | col[ 2 ];
+            windowsMin[ c ] = state.windowStart[ c ];
+            windowsMax[ c ] = state.windowEnd[ c ];
+            if (!Double.isFinite(windowsMin[ c ]) || !Double.isFinite(windowsMax[ c ])
+                    || windowsMax[ c ] <= windowsMin[ c ]) {
+                windowsMin[ c ] = 0;
+                windowsMax[ c ] = 65535;
+            }
+        }
+        final OmeroBdvViewer.ChannelStateHolder holder = new OmeroBdvViewer.ChannelStateHolder(
+                state.channelCount, colors, windowsMin, windowsMax, state.active);
+
+        OmeroBdvViewer.Outcome outcome;
+        try {
+            // When the panel already has a stored view, open BDV at the same
+            // zoom level and position instead of the fit-whole-image default.
+            int[] restoreRect = null;
+            if (previousSourceRect != null && !previousSourceRect.isEmpty()) {
+                final double[][] stored = parseRectCoords(previousSourceRect,
+                        pixels.getSizeX(), pixels.getSizeY());
+                if (stored != null) {
+                    final int rx0 = ( int ) Math.round(Math.min(Math.min(stored[ 0 ][ 0 ], stored[ 0 ][ 1 ]),
+                            Math.min(stored[ 0 ][ 2 ], stored[ 0 ][ 3 ])));
+                    final int ry0 = ( int ) Math.round(Math.min(Math.min(stored[ 1 ][ 0 ], stored[ 1 ][ 1 ]),
+                            Math.min(stored[ 1 ][ 2 ], stored[ 1 ][ 3 ])));
+                    final int rx1 = ( int ) Math.round(Math.max(Math.max(stored[ 0 ][ 0 ], stored[ 0 ][ 1 ]),
+                            Math.max(stored[ 0 ][ 2 ], stored[ 0 ][ 3 ])));
+                    final int ry1 = ( int ) Math.round(Math.max(Math.max(stored[ 1 ][ 0 ], stored[ 1 ][ 1 ]),
+                            Math.max(stored[ 1 ][ 2 ], stored[ 1 ][ 3 ])));
+                    restoreRect = new int[] { rx0, ry0, rx1, ry1 };
+                }
+            }
+            outcome = OmeroBdvViewer.open(gateway, context, pixels, server,
+                    holder, z, t, channel, pixelWidth, pixelUnit,
+                    targetWidthPx, targetHeightPx, restoreRect);
+        } catch (NoClassDefFoundError ex) {
+            log("OMERO provider: BigDataViewer classes are not available; using the ImageJ viewer.");
+            return interactiveRender(gateway, context, pixels, state, input, previousSourceRect,
+                    targetWidthPx, targetHeightPx, pixelWidth, pixelUnit);
+        }
+        if (outcome == null) {
+            return null;
+        }
+        // Map the captured display state back onto the panel state: BDV panels
+        // are composite renders of the visible channels with color ramps.
+        state.displayMode = CompositeImage.COMPOSITE;
+        for (int c = 0; c < state.channelCount && c < outcome.channels.length; c++) {
+            final OmeroBdvViewer.ChannelDisplay cd = outcome.channels[ c ];
+            state.active[ c ] = cd.visible;
+            state.colors[ c ] = new int[] { ( cd.color >>> 16 ) & 0xff,
+                    ( cd.color >>> 8 ) & 0xff, cd.color & 0xff };
+            state.windowStart[ c ] = cd.min;
+            state.windowEnd[ c ] = cd.max;
+            state.lutTables[ c ] = null;
+        }
+        return new RenderOutcome(outcome.image, outcome.sourceRect, outcome.xVals, outcome.yVals,
+                outcome.z, outcome.t, outcome.channel);
+    }
+
+    /**
+     * Headless re-render of a BDV panel: fetches only the stored crop region
+     * (at the pyramid level derived from the crop-to-panel ratio) and applies
+     * the stored display state client-side.
+     */
+    private RenderOutcome bdvHeadlessRender(Gateway gateway, SecurityContext context, PixelsData pixels,
+            ChannelState state, int z, int t, int channel, String sourceRect,
+            int targetWidthPx, int targetHeightPx) {
+        final double[][] coords = parseRectCoords(sourceRect, pixels.getSizeX(), pixels.getSizeY());
+        if (coords == null) {
+            log("OMERO provider: stored region could not be parsed; using the full-field render.");
+            return headlessRender(gateway, context, pixels, state, z, t, channel, sourceRect,
+                    targetWidthPx, targetHeightPx);
+        }
+        final int x0 = ( int ) Math.round(Math.min(Math.min(coords[ 0 ][ 0 ], coords[ 0 ][ 1 ]),
+                Math.min(coords[ 0 ][ 2 ], coords[ 0 ][ 3 ])));
+        final int y0 = ( int ) Math.round(Math.min(Math.min(coords[ 1 ][ 0 ], coords[ 1 ][ 1 ]),
+                Math.min(coords[ 1 ][ 2 ], coords[ 1 ][ 3 ])));
+        final int x1 = ( int ) Math.round(Math.max(Math.max(coords[ 0 ][ 0 ], coords[ 0 ][ 1 ]),
+                Math.max(coords[ 0 ][ 2 ], coords[ 0 ][ 3 ])));
+        final int y1 = ( int ) Math.round(Math.max(Math.max(coords[ 1 ][ 0 ], coords[ 1 ][ 1 ]),
+                Math.max(coords[ 1 ][ 2 ], coords[ 1 ][ 3 ])));
+        final int cropW = Math.max(2, x1 - x0 + 1);
+        final int cropH = Math.max(2, y1 - y0 + 1);
+        OmeroTileReader reader = null;
+        try {
+            reader = new OmeroTileReader(gateway, context, pixels);
+            final int level = OmeroTileReader.chooseRenderLevel(reader, cropW, cropH,
+                    targetWidthPx, targetHeightPx);
+            final OmeroBdvViewer.ChannelDisplay[] channels =
+                    new OmeroBdvViewer.ChannelDisplay[ state.channelCount ];
+            for (int c = 0; c < state.channelCount; c++) {
+                final int[] col = state.colors[ c ] != null ? state.colors[ c ] : new int[] { 255, 255, 255 };
+                final int packed = ( 0xff << 24 ) | ( col[ 0 ] << 16 ) | ( col[ 1 ] << 8 ) | col[ 2 ];
+                double wMin = state.windowStart[ c ];
+                double wMax = state.windowEnd[ c ];
+                if (!Double.isFinite(wMin) || !Double.isFinite(wMax) || wMax <= wMin) {
+                    wMin = 0;
+                    wMax = 65535;
+                }
+                channels[ c ] = new OmeroBdvViewer.ChannelDisplay(packed, wMin, wMax, state.active[ c ]);
+            }
+            final BufferedImage image = OmeroTileReader.renderCrop(reader, channels, z, t,
+                    x0, y0, cropW, cropH, level, targetWidthPx, targetHeightPx);
+            if (image == null) {
+                return null;
+            }
+            return new RenderOutcome(image, sourceRect, coords[ 0 ], coords[ 1 ], z, t, channel);
+        } catch (Throwable ex) {
+            log("OMERO provider: BDV headless render failed: " + ex.getMessage());
+            return null;
+        } finally {
+            if (reader != null) {
+                reader.close();
+            }
+        }
+    }
+
+    /** Parses a stored "x,y;x,y;x,y;x,y" rectangle; null when malformed. */
+    private static double[][] parseRectCoords(String raw, int width, int height) {
+        if (raw == null || raw.trim().isEmpty()) {
+            return null;
+        }
+        final String[] points = raw.trim().split(";");
+        if (points.length != 4) {
+            return null;
+        }
+        final double[] xs = new double[ 4 ];
+        final double[] ys = new double[ 4 ];
+        for (int i = 0; i < 4; i++) {
+            final String[] xy = points[ i ].trim().split(",");
+            if (xy.length != 2) {
+                return null;
+            }
+            try {
+                xs[ i ] = clamp(( int ) Math.round(Double.parseDouble(xy[ 0 ].trim().replace(',', '.'))),
+                        0, Math.max(0, width - 1));
+                ys[ i ] = clamp(( int ) Math.round(Double.parseDouble(xy[ 1 ].trim().replace(',', '.'))),
+                        0, Math.max(0, height - 1));
+            } catch (NumberFormatException ex) {
+                return null;
+            }
+        }
+        return new double[][] { xs, ys };
     }
 
     private void appendKvpLines(omero.gateway.model.MapAnnotationData kvp, List<String> lines, String filter) {

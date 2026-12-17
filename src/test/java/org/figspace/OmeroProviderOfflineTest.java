@@ -88,7 +88,8 @@ public class OmeroProviderOfflineTest {
                 failures++;
             }
         }
-        if (properties.size() != 5) {
+        // server, port, username, imageId, scalebar, use_bdv (BigDataViewer mode).
+        if (properties.size() != 6) {
             failures++;
         }
         boolean defaultsTrackPrefs;
