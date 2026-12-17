@@ -351,6 +351,10 @@ built by `scripts/build_and_deploy.sh`.
 - **Crop persistence**: after a viewfinder render, the source rectangle and
   plane selection are stored with the panel; re-renders (paste settings,
   split, duplicate, linked views) crop fresh OMERO data at the stored plane.
+- **Source Region** (panel right-click): **Get** copies the panel's crop in
+  source-image pixels; **Highlight** draws that rectangle onto another panel
+  of the same image (e.g. show where a zoom panel sits inside the overview).
+  Works between regular and BigDataViewer OMERO panels alike.
 
 ### BigDataViewer panel mode (huge images)
 
@@ -421,6 +425,9 @@ Limitations:
   Without OMERO-5.5-5.6, OMERO panels cannot render (the error names the
   missing OMERO class); without UNIGE-Biochem, the BDV tickbox falls back to
   the regular OMERO viewer (the log names the missing dependency).
+  FigSpace's empty canvas lists these sites as (active)/(missing) with a
+  one-click **Activate missing update sites** link, and shows a dedicated
+  hint when the OMERO gateway itself is missing.
 
 ### Metadata panels (omero-figure style)
 Set **Content** in Item Properties to render OMERO metadata instead of the
@@ -459,6 +466,7 @@ Supporting properties:
 | User name | OMERO user name. |
 | Image ID | Numeric OMERO image ID. |
 | Scalebar | Scale bar length; empty hides it. Calibrated with the image's physical pixel size when available. |
+| Use BigDataViewer (huge images) | Browse and confirm the panel through BigDataViewer instead of the virtual hyperstack. Images whose single plane exceeds ~1 GiB use it automatically. |
 
 There are no baked-in server/user/ID values. The connection values you use
 are remembered **per Fiji installation in the ImageJ preferences**
@@ -488,7 +496,9 @@ by future panels, sessions, and the login dialog.
 
 Notes and limitations:
 - The virtual hyperstack fetches planes on demand while the viewfinder window
-  is open; very large planes take a moment to arrive on first visit.
+  is open; very large planes take a moment to arrive on first visit. Planes
+  over ~1 GiB cannot be fetched at all — such images are routed to the
+  BigDataViewer panel mode automatically (see above).
 - Pasted LUTs are applied by FigSpace's Base64 LUT-table convention; OMERO
   lookup-table names configured on the server are approximated by their
   channel colors.
